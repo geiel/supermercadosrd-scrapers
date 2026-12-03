@@ -294,13 +294,19 @@ test("CCN REST: a SKU the store has twice is decided alone, never failing the re
   // Every copy off this store: gone.
   const gone = listing([copy("1", [51]), copy("1", [], 2)]);
   assert.equal(gone.ok && toCcnLeftOutResult(7, gone.items.get("1")!).status, "not_found");
+  const statusless = { sku: "1", price: 1270, extension_attributes: { website_ids: [] } };
+  for (const items of [[statusless, copy("1", [51])], [copy("1", [51]), statusless]]) {
+    const either = listing(items);
+    assert.equal(either.ok && toCcnLeftOutResult(7, either.items.get("1")!).status, "not_found");
+  }
 
   // Copies REST leaves unclear, or two on the store: unreadable, kept as is.
-  const unclear = listing([copy("1", undefined), copy("1", [51, 59]), copy("2", [59]), copy("2", [59]), copy("3", [59])]);
+  const unclear = listing([copy("1", undefined), copy("1", [51, 59]), copy("2", [59]), copy("2", [59]), copy("3", [59]), { sku: "4", price: {} }, copy("4", [59])]);
   assert.equal(unclear.ok, true);
   if (!unclear.ok) return;
   assert.equal(unclear.items.get("1"), null);
   assert.equal(unclear.items.get("2"), null);
+  assert.equal(unclear.items.get("4"), null);
   assert.ok(unclear.items.get("3"));
 });
 

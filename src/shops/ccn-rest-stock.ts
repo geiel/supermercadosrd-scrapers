@@ -150,7 +150,9 @@ export function readCcnRestListing(shopId: CcnStockShopId, payload: unknown): Cc
     if (placements.includes("unknown") || on.length > 1) {
       items.set(sku, null);
     } else {
-      items.set(sku, on[0] ?? copies[0]);
+      // All off this store: gone whatever their order, so prefer a copy that
+      // says its status (one without it would read as unknown).
+      items.set(sku, on[0] ?? copies.find((copy) => copy?.status != null) ?? copies[0]);
     }
   }
   return { ok: true, items };
