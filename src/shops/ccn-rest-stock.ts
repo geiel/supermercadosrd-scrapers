@@ -48,19 +48,23 @@ const restResponseSchema = z.object({
   total_count: z.number().nullish(),
 });
 
+// null marks a SKU REST listed but whose item could not be read.
+export type CcnRestListing =
+  | { ok: true; items: Map<string, CcnRestItem | null> }
+  | { ok: false; reason: string };
+
 export async function fetchCcnRestProductsBySkus(
   shopId: CcnStockShopId,
   skus: string[],
   requestConfig?: FetchWithRetryConfig
-): Promise<
-  // null marks a SKU REST listed but whose item could not be read.
-  { ok: true; items: Map<string, CcnRestItem | null> } | { ok: false; reason: string }
-> {
+): Promise<CcnRestListing> {
   const params = new URLSearchParams({
     "searchCriteria[filter_groups][0][filters][0][field]": "sku",
     "searchCriteria[filter_groups][0][filters][0][value]": skus.join(","),
     "searchCriteria[filter_groups][0][filters][0][condition_type]": "in",
-    "searchCriteria[pageSize]": String(skus.length),
+    // Room for SKUs the store has twice (see readCcnRestListing): with a page
+    // of exactly skus.length, one repeated SKU pushes another off the page.
+    "searchCriteria[pageSize]": String(skus.length * 2),
     fields:
       "items[sku,status,price,extension_attributes[website_ids],custom_attributes[attribute_code,value]],total_count",
   });
@@ -80,13 +84,31 @@ export async function fetchCcnRestProductsBySkus(
   if (!response) return { ok: false, reason: failureReason };
   if (!response.ok) return { ok: false, reason: `http_${response.status}` };
 
-  const parsed = restResponseSchema.safeParse(await response.json().catch(() => null));
+  return readCcnRestListing(shopId, await response.json().catch(() => null));
+}
+
+/**
+ * Reads a REST products answer into one item per SKU. Only an explicit list
+ * holding every item it counts can prove an absence: a missing list or a
+ * shorter one (a truncated page) proves nothing.
+ *
+ * The store can hold one SKU twice: since 2026-12-01 Merca Jumbo's 3309947
+ * has a second, newer product on no website next to the one on Jumbo and
+ * Merca (websites 51 and 59). That SKU is decided alone, never failing the
+ * rest of the request: the one copy on this store's website wins when every
+ * other copy is clearly off it; when all copies are off it, it is gone;
+ * anything else is unreadable (null), so its stored price stays.
+ */
+export function readCcnRestListing(shopId: CcnStockShopId, payload: unknown): CcnRestListing {
+  const parsed = restResponseSchema.safeParse(payload);
   if (!parsed.success) return { ok: false, reason: "invalid_payload" };
 
-  // Only an explicit list whose distinct SKUs are exactly what it counts can
-  // prove an absence: a missing list, a shorter one or repeated items cannot.
   const rawItems = parsed.data.items;
-  if (!Array.isArray(rawItems) || typeof parsed.data.total_count !== "number") {
+  if (
+    !Array.isArray(rawItems) ||
+    typeof parsed.data.total_count !== "number" ||
+    parsed.data.total_count !== rawItems.length
+  ) {
     return { ok: false, reason: "incomplete_listing" };
   }
 
@@ -100,20 +122,36 @@ export async function fetchCcnRestProductsBySkus(
     return { ok: false, reason: "unidentified_items" };
   }
 
-  const distinctSkus = new Set(rawItems.map((raw) => (raw as { sku: string }).sku));
-  if (distinctSkus.size !== rawItems.length || parsed.data.total_count !== rawItems.length) {
-    return { ok: false, reason: "incomplete_listing" };
+  const copiesBySku = new Map<string, Array<CcnRestItem | null>>();
+  for (const raw of rawItems) {
+    const sku = (raw as { sku: string }).sku;
+    const item = restItemSchema.safeParse(raw);
+    const copies = copiesBySku.get(sku) ?? [];
+    copies.push(item.success ? item.data : null);
+    copiesBySku.set(sku, copies);
   }
 
+  const websiteId = CCN_STOCK_STORES[shopId].websiteId;
+  const placement = (item: CcnRestItem | null) => {
+    const websiteIds = item?.extension_attributes?.website_ids;
+    if (!item || !Array.isArray(websiteIds)) return "unknown";
+    if (websiteIds.some((id) => Number(id) === websiteId)) return "on";
+    return "off";
+  };
+
   const items = new Map<string, CcnRestItem | null>();
-  for (const raw of rawItems) {
-    const item = restItemSchema.safeParse(raw);
-    if (item.success) {
-      items.set(item.data.sku, item.data);
+  for (const [sku, copies] of copiesBySku) {
+    if (copies.length === 1) {
+      items.set(sku, copies[0]);
       continue;
     }
-    const sku = (raw as { sku?: unknown } | null)?.sku;
-    if (typeof sku === "string" && !items.has(sku)) items.set(sku, null);
+    const placements = copies.map(placement);
+    const on = copies.filter((_, index) => placements[index] === "on");
+    if (placements.includes("unknown") || on.length > 1) {
+      items.set(sku, null);
+    } else {
+      items.set(sku, on[0] ?? copies[0]);
+    }
   }
   return { ok: true, items };
 }

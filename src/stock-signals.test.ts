@@ -180,7 +180,7 @@ test("Magento stores read stock_status, and anything else is no signal", () => {
   assert.equal(result.status === "ok" && result.outOfStockOnline, true);
 });
 
-const { toCcnLeftOutResult } = await import("./shops/ccn-rest-stock.js");
+const { toCcnLeftOutResult, readCcnRestListing } = await import("./shops/ccn-rest-stock.js");
 
 test("CCN: a product GraphQL left out is out of stock online while its website still sells it", () => {
   const item = (status: number, websites: number[], extra: Array<{ attribute_code: string; value: unknown }> = []) => ({
@@ -271,4 +271,51 @@ test("CCN: what REST leaves unsaid never hides an offer", () => {
   // Merca's left-out product: no branch has it.
   const merca = toCcnLeftOutResult(7, { sku: "1", status: 1, price: 10, extension_attributes: { website_ids: [59] } });
   assert.deepEqual(merca.status === "ok" && merca.locations, []);
+});
+
+test("CCN REST: a SKU the store has twice is decided alone, never failing the request", () => {
+  const copy = (sku: string, websites: number[] | undefined, status = 1) => ({
+    sku,
+    status,
+    price: 1270,
+    ...(websites ? { extension_attributes: { website_ids: websites } } : {}),
+  });
+  const listing = (items: unknown[], total = items.length) =>
+    readCcnRestListing(7, { items, total_count: total });
+
+  // Merca Jumbo 2026-12-01: 3309947 twice, a new copy on no website.
+  const live = listing([copy("3309947", []), copy("3309947", [51, 59]), copy("3353887", [51])]);
+  assert.equal(live.ok, true);
+  if (!live.ok) return;
+  assert.deepEqual(live.items.get("3309947")?.extension_attributes?.website_ids, [51, 59]);
+  assert.equal(toCcnLeftOutResult(7, live.items.get("3309947")!).status, "ok");
+  assert.equal(toCcnLeftOutResult(7, live.items.get("3353887")!).status, "not_found");
+
+  // Every copy off this store: gone.
+  const gone = listing([copy("1", [51]), copy("1", [], 2)]);
+  assert.equal(gone.ok && toCcnLeftOutResult(7, gone.items.get("1")!).status, "not_found");
+
+  // Copies REST leaves unclear, or two on the store: unreadable, kept as is.
+  const unclear = listing([copy("1", undefined), copy("1", [51, 59]), copy("2", [59]), copy("2", [59]), copy("3", [59])]);
+  assert.equal(unclear.ok, true);
+  if (!unclear.ok) return;
+  assert.equal(unclear.items.get("1"), null);
+  assert.equal(unclear.items.get("2"), null);
+  assert.ok(unclear.items.get("3"));
+});
+
+test("CCN REST: only a listing holding every item it counts proves an absence", () => {
+  const item = { sku: "1", status: 1, price: 10, extension_attributes: { website_ids: [59] } };
+  assert.deepEqual(readCcnRestListing(7, { items: [item], total_count: 2 }), {
+    ok: false,
+    reason: "incomplete_listing",
+  });
+  assert.deepEqual(readCcnRestListing(7, { total_count: 0 }), { ok: false, reason: "incomplete_listing" });
+  assert.deepEqual(readCcnRestListing(7, { items: [{ price: 1 }], total_count: 1 }), {
+    ok: false,
+    reason: "unidentified_items",
+  });
+  assert.deepEqual(readCcnRestListing(7, null), { ok: false, reason: "invalid_payload" });
+  const empty = readCcnRestListing(7, { items: [], total_count: 0 });
+  assert.equal(empty.ok && empty.items.size, 0);
 });
