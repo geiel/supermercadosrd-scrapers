@@ -454,6 +454,16 @@ async function main() {
   console.log(summary.join("\n"));
   writeStepSummary(summary);
 
+  // Rows already hidden are not rewritten, so the write step never logs them;
+  // name every error here so a failed run always says which links to fix.
+  for (const [row, result] of results) {
+    if (result.status === "error") {
+      console.error(
+        `[ERROR] supermix productId=${row.productId} api=${row.api ?? "-"} reason=${result.reason} url=${row.url}`
+      );
+    }
+  }
+
   for (const row of staleRows.slice(0, 20)) {
     console.error(
       `[STALE] productId=${row.productId} updateAt=${row.updateAt?.toISOString() ?? "never"} url=${row.url}`
