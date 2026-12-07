@@ -454,14 +454,19 @@ async function main() {
   console.log(summary.join("\n"));
   writeStepSummary(summary);
 
-  // Rows already hidden are not rewritten, so the write step never logs them;
-  // name every error here so a failed run always says which links to fix.
-  for (const [row, result] of results) {
+  // A hidden row whose error hides it again is not rewritten, so the write step
+  // never logs it; name the errors here so a failed run says which links to fix.
+  // Capped: a catalog outage turns thousands of rows into lookup_limit_reached.
+  const errorRows = [...results].filter(([, result]) => result.status === "error");
+  for (const [row, result] of errorRows.slice(0, 20)) {
     if (result.status === "error") {
       console.error(
         `[ERROR] supermix productId=${row.productId} api=${row.api ?? "-"} reason=${result.reason} url=${row.url}`
       );
     }
+  }
+  if (errorRows.length > 20) {
+    console.error(`[ERROR] supermix … and ${errorRows.length - 20} more errored rows`);
   }
 
   for (const row of staleRows.slice(0, 20)) {
