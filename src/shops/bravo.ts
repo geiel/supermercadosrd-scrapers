@@ -128,10 +128,17 @@ type BravoTienda = Extract<
   { data: unknown }
 >["data"]["associatedTienda"][number];
 
+/**
+ * Bravo's offer reference price is the «antes», except on fruit sold by the pound: there it is the whole box
+ * (uvas RD$218/lb → RD$3,582, manzanas RD$97/lb → RD$3,237). More than double the price is never a real «antes».
+ */
+const BRAVO_MAX_REGULAR_RATIO = 2;
+
 function bravoRegularPrice(tienda: BravoTienda) {
-  return tienda.associatedOferta[0]
-    ? String(tienda.associatedOferta[0].precioReferenciaArticuloTiendaOferta)
-    : null;
+  const reference = tienda.associatedOferta[0]?.precioReferenciaArticuloTiendaOferta;
+  if (reference === undefined) return null;
+  if (tienda.pvpArticuloTienda > 0 && reference > tienda.pvpArticuloTienda * BRAVO_MAX_REGULAR_RATIO) return null;
+  return String(reference);
 }
 
 /** In stock at a branch: Bravo says it is available and has units left. */

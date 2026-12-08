@@ -62,6 +62,16 @@ test("Bravo: every branch is kept, and out of stock in one is not out of stock o
   ]);
 });
 
+test("Bravo: a box price as the offer reference is not an «antes»", () => {
+  // Uvas Negras (idArticulo 8947): RD$218 the pound, reference RD$3,582 for the box.
+  const box = bravoPriceFromPayload(bravoPayload([{ id: 1000, disponible: true, stock: 50, pvp: 218, oferta: 3582 }]), input);
+  assert.equal(box.status === "ok" && box.regularPrice, null);
+  assert.equal(box.status === "ok" && box.locations?.[0]?.regularPrice, null);
+
+  const half = bravoPriceFromPayload(bravoPayload([{ id: 1000, pvp: 125, oferta: 250 }]), input);
+  assert.equal(half.status === "ok" && half.regularPrice, "250");
+});
+
 test("Bravo: out of stock online only when no branch has it", () => {
   const result = bravoPriceFromPayload(
     bravoPayload([
