@@ -63,13 +63,36 @@ test("Bravo: every branch is kept, and out of stock in one is not out of stock o
 });
 
 test("Bravo: a box price as the offer reference is not an «antes»", () => {
-  // Uvas Negras (idArticulo 8947): RD$218 the pound, reference RD$3,582 for the box.
-  const box = bravoPriceFromPayload(bravoPayload([{ id: 1000, disponible: true, stock: 50, pvp: 218, oferta: 3582 }]), input);
-  assert.equal(box.status === "ok" && box.regularPrice, null);
-  assert.equal(box.status === "ok" && box.locations?.[0]?.regularPrice, null);
+  const regular = (pvp: number, oferta: number) => {
+    const result = bravoPriceFromPayload(bravoPayload([{ id: 1000, pvp, oferta }]), input);
+    return result.status === "ok" ? result.regularPrice : "not ok";
+  };
+  // Boxes: uvas (idArticulo 8947) RD$218/lb → RD$3,582 for 18 lb; sidra RD$169 → RD$1,800 for 12.
+  assert.equal(regular(218, 3582), null);
+  assert.equal(regular(169, 1800), null);
+  // Real sales from Bravo's history: half price ending in 9, Rexona 125 → 49, brócoli 269 → 79.
+  assert.equal(regular(199, 399), "399");
+  assert.equal(regular(49, 125), "125");
+  assert.equal(regular(79, 269), "269");
+  // The cut: five times the price is kept, above it is not.
+  assert.equal(regular(100, 500), "500");
+  assert.equal(regular(100, 501), null);
+  // No price, no «antes».
+  assert.equal(regular(0, 250), null);
 
-  const half = bravoPriceFromPayload(bravoPayload([{ id: 1000, pvp: 125, oferta: 250 }]), input);
-  assert.equal(half.status === "ok" && half.regularPrice, "250");
+  // Each branch is judged on its own price.
+  const branches = bravoPriceFromPayload(
+    bravoPayload([
+      { id: 1000, disponible: true, stock: 50, pvp: 218, oferta: 3582 },
+      { id: 1010, disponible: true, stock: 9, pvp: 199, oferta: 399 },
+    ]),
+    input
+  );
+  assert.equal(branches.status === "ok" && branches.regularPrice, null);
+  assert.deepEqual(
+    branches.status === "ok" && branches.locations?.map((l) => l.regularPrice),
+    [null, "399"]
+  );
 });
 
 test("Bravo: out of stock online only when no branch has it", () => {
