@@ -128,10 +128,18 @@ type BravoTienda = Extract<
   { data: unknown }
 >["data"]["associatedTienda"][number];
 
+/**
+ * Bravo's offer reference price is the «antes», except when Bravo puts the price of a whole box there: fruit by
+ * the pound (uvas RD$218/lb → RD$3,582 for 18 lb) or a case of bottles (sidra RD$169 → RD$1,800). In Bravo's
+ * history real sales reach 3.41× (brócoli 269 → 79) and box prices start at 10.6×, so the cut sits between them.
+ */
+const BRAVO_MAX_REGULAR_RATIO = 5;
+
 function bravoRegularPrice(tienda: BravoTienda) {
-  return tienda.associatedOferta[0]
-    ? String(tienda.associatedOferta[0].precioReferenciaArticuloTiendaOferta)
-    : null;
+  const reference = tienda.associatedOferta[0]?.precioReferenciaArticuloTiendaOferta;
+  if (reference === undefined || tienda.pvpArticuloTienda <= 0) return null;
+  if (reference > tienda.pvpArticuloTienda * BRAVO_MAX_REGULAR_RATIO) return null;
+  return String(reference);
 }
 
 /** In stock at a branch: Bravo says it is available and has units left. */
