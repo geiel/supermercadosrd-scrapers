@@ -61,6 +61,12 @@ const HOST_GROUPS: BatchPriceShopId[][] = [[1], [2, 7, 3]];
 
 // Statuses that mean the backend is pushing back: stop asking it this run.
 const BACKOFF_REASONS = new Set(["http_403", "http_429", "http_503"]);
+// A 403 is one store's front door refusing this runner, not the shared
+// servers struggling: it stops only that store. From 2026-12-14 Nacional's CDN
+// refused GitHub's runners after a few requests while jumbo.com.do kept
+// answering, and stopping the whole queue left Jumbo and Merca Jumbo unpriced.
+// 429 and 503 still stop the queue.
+const SHOP_ONLY_BACKOFF_REASONS = new Set(["http_403"]);
 const MAX_CONSECUTIVE_FAILURES = 3;
 
 const HIDDEN_RECHECK_HOURS = 24;
@@ -169,7 +175,7 @@ async function loadShopRows(
   return (limit === null ? await query : await query.limit(limit)) as ShopPriceRow[];
 }
 
-async function findStaleVisibleRows(maxAgeHours: number) {
+async function findStaleVisibleRows(maxAgeHours: number, shopIds: BatchPriceShopId[]) {
   return db
     .select({
       productId: productsShopsPrices.productId,
@@ -181,7 +187,7 @@ async function findStaleVisibleRows(maxAgeHours: number) {
     .innerJoin(products, eq(productsShopsPrices.productId, products.id))
     .where(
       and(
-        inArray(productsShopsPrices.shopId, [...BATCH_PRICE_SHOP_IDS]),
+        inArray(productsShopsPrices.shopId, shopIds),
         productIsActive,
         batchPriceRowCondition,
         priceIsVisible,
@@ -413,6 +419,11 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
   let requestCount = 0;
   let consecutiveFailures = 0;
   let stoppedReason: string | null = null;
+  // Set by a backoff that concerns only the store being priced; cleared for
+  // the next store.
+  let shopStoppedReason: string | null = null;
+  const shopStops: string[] = [];
+  const halted = () => stoppedReason !== null || shopStoppedReason !== null;
   // Isolating one broken product costs ~10 requests. A backend that fails
   // every request without a 503 would otherwise be split row by row, so each
   // shop stops splitting after this many requests in a run (and three failed
@@ -434,6 +445,11 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
       if (countsTowardStop) {
         consecutiveFailures = 0;
       }
+      return;
+    }
+
+    if (SHOP_ONLY_BACKOFF_REASONS.has(reason)) {
+      shopStoppedReason = reason;
       return;
     }
 
@@ -468,6 +484,7 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
     const shopName = SHOP_NAMES[shopId];
     const shopStartedAt = Date.now();
     splitRequests = 0;
+    shopStoppedReason = null;
     const rows = await loadShopRows(shopId, options.productId, options.limit);
     const report: ShopReport = {
       shopId,
@@ -588,7 +605,7 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
     }));
     while (queue.length > 0) {
       const { chunk, split } = queue.shift()!;
-      if (stoppedReason) {
+      if (halted()) {
         report.failures.push(`skipped_${chunk.rows.length}_rows`);
         continue;
       }
@@ -707,7 +724,7 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
             record(row, error(shopId, reason, true, false), "stock");
           }
         };
-        if (stoppedReason) {
+        if (halted()) {
           fallBack("skipped_stock_check");
           continue;
         }
@@ -751,7 +768,7 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
     // Single lookups, capped so a broken batch cannot turn into thousands of
     // requests.
     for (const row of missing) {
-      if (stoppedReason) {
+      if (halted()) {
         report.failures.push("skipped_lookup");
         continue;
       }
@@ -790,6 +807,9 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
     if (!options.dryRun && stillHidden.length > 0) {
       queueWrite(() => touchHiddenRows(shopId, stillHidden));
     }
+    if (shopStoppedReason) {
+      shopStops.push(`${shopName}:${shopStoppedReason}`);
+    }
   }
 
   await pendingWrites;
@@ -797,7 +817,11 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
     throw writeErrors[0];
   }
 
-  return { reports, requestCount, stoppedReason };
+  return {
+    reports,
+    requestCount,
+    stoppedReasons: [...shopStops, ...(stoppedReason ? [stoppedReason] : [])],
+  };
 }
 
 async function main() {
@@ -810,6 +834,20 @@ async function main() {
   ) {
     throw new Error(`Unsupported shop id: ${targetShopId}`);
   }
+  // A full run of some of the stores: Sirena runs on GitHub's runners, while
+  // Nacional, Merca Jumbo and Jumbo run on a runner in the Dominican Republic
+  // (Nacional's CDN refuses datacenter IPs since 2026-12-14). Unlike
+  // --shop-id, it keeps the stale check, limited to these stores.
+  const shopIdsArg = args.get("--shop-ids");
+  const runShopIds: BatchPriceShopId[] = shopIdsArg
+    ? shopIdsArg.split(",").map((value) => {
+        const shopId = Number(value.trim());
+        if (!(BATCH_PRICE_SHOP_IDS as readonly number[]).includes(shopId)) {
+          throw new Error(`Unsupported shop id in --shop-ids: ${value}`);
+        }
+        return shopId as BatchPriceShopId;
+      })
+    : [...BATCH_PRICE_SHOP_IDS];
 
   const reportPath = args.get("--report") ?? null;
   const options: RunOptions = {
@@ -840,7 +878,10 @@ async function main() {
     targetShopId !== null || options.productId !== null || options.limit !== null;
 
   const hostGroups = HOST_GROUPS.map((group) =>
-    group.filter((shopId) => targetShopId === null || shopId === targetShopId)
+    group.filter(
+      (shopId) =>
+        runShopIds.includes(shopId) && (targetShopId === null || shopId === targetShopId)
+    )
   ).filter((group) => group.length > 0);
 
   console.log(
@@ -852,12 +893,13 @@ async function main() {
   );
   const elapsedMinutes = ((Date.now() - startedAt) / 60000).toFixed(1);
 
-  const staleRows = dryRun || partialRun ? [] : await findStaleVisibleRows(maxAgeHours);
+  const staleRows =
+    dryRun || partialRun ? [] : await findStaleVisibleRows(maxAgeHours, hostGroups.flat());
   const reports = groups.flatMap((group) => group.reports);
   const failures = reports.flatMap((report) =>
     report.failures.map((failure) => `${SHOP_NAMES[report.shopId]}:${failure}`)
   );
-  const stopped = groups.flatMap((group) => (group.stoppedReason ? [group.stoppedReason] : []));
+  const stopped = groups.flatMap((group) => group.stoppedReasons);
   const rowFailures = reports.flatMap((report) =>
     report.rowFailures.map((failure) => `${SHOP_NAMES[report.shopId]}:${failure}`)
   );
