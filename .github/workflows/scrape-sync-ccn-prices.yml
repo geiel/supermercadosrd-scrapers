@@ -36,11 +36,10 @@ jobs:
         with:
           version: 8.14.0
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20.x
-          cache: pnpm
+      # Node comes from the Mac (~/.local/bin, in the runner's .path): on
+      # 2026-12-18 setup-node hung for 8 minutes downloading Node from GitHub.
+      - name: Check Node.js
+        run: node --version
 
       - name: Install
         env:
