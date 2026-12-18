@@ -1,0 +1,69 @@
+name: scrape-sync-ccn-prices
+
+# Nacional, Merca Jumbo and Jumbo prices. Since 2026-12-14 Nacional's CDN
+# refuses datacenter IPs (GitHub's runners after a few requests, the VPS
+# outright), and all three stores' stock checks go to supermercadosnacional.com,
+# so this job runs on a self-hosted runner on a Mac in the Dominican Republic.
+# If that Mac is off, the run waits in the queue (a newer one replaces it) and
+# these prices go stale until it is back.
+on:
+  # Starts with every dispatch of the batch price sync (Supabase cron "Refresh
+  # Batch Prices", every 2 hours).
+  workflow_run:
+    workflows: [scrape-sync-batch-prices]
+    types: [requested]
+  workflow_dispatch:
+
+concurrency:
+  group: scrape-sync-ccn-prices
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  scrape-sync-ccn-prices:
+    runs-on: [self-hosted, macOS, srd-rd]
+    timeout-minutes: 90
+    environment: Production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 8.14.0
+
+      # Node comes from the Mac (~/.local/bin, in the runner's .path): on
+      # 2026-12-18 setup-node hung for 8 minutes downloading Node from GitHub.
+      - name: Check Node.js
+        run: node --version
+
+      - name: Install
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: pnpm install --frozen-lockfile
+
+      # Revalidation goes through Cloudflare: Bot Fight Mode challenges
+      # GitHub's runners (hence the /etc/hosts route to the VPS in the other
+      # jobs), but lets this residential IP through.
+      - name: Run batch price sync
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          POSTGRES_MAX_CONNECTIONS: "4"
+          REVALIDATE_BASE_URL: ${{ secrets.REVALIDATE_BASE_URL }}
+          REVALIDATION_SECRET: ${{ secrets.REVALIDATION_SECRET }}
+          MERCA_JUMBO_API_URL: ${{ secrets.MERCA_JUMBO_API_URL }}
+          MERCA_JUMBO_STORE_CODE: ${{ secrets.MERCA_JUMBO_STORE_CODE }}
+          SIRENA_PRODUCT_API_URL_TEMPLATE: ${{ secrets.SIRENA_PRODUCT_API_URL_TEMPLATE }}
+          SIRENA_PRODUCTS_SEARCH_API_URL: ${{ secrets.SIRENA_PRODUCTS_SEARCH_API_URL }}
+          SIRENA_CATEGORY_TREE_API_URL_TEMPLATE: ${{ secrets.SIRENA_CATEGORY_TREE_API_URL_TEMPLATE }}
+          NACIONAL_REST_API_URL: ${{ secrets.NACIONAL_REST_API_URL }}
+          # Not used by these shops, but required when the scrapers load.
+          PLAZA_LAMA_GRAPHQL_URL: ${{ secrets.PLAZA_LAMA_GRAPHQL_URL }}
+          PLAZA_LAMA_DPL_API_KEY: ${{ secrets.PLAZA_LAMA_DPL_API_KEY }}
+          PRICESMART_PRODUCT_API_URL: ${{ secrets.PRICESMART_PRODUCT_API_URL }}
+          PRICESMART_DISCOVERY_API_URL: ${{ secrets.PRICESMART_DISCOVERY_API_URL }}
+        run: pnpm scrape:sync-batch-prices --shop-ids 2,7,3
