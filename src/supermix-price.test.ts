@@ -4,7 +4,9 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 
 import {
+  SUPERMIX_PRICE_BANDS,
   extractSupermixPurchaseTerms,
+  fetchSupermixCatalog,
   fetchSupermixCatalogPage,
   fetchSupermixProduct,
   isLegacySupermixUrl,
@@ -194,24 +196,106 @@ test("reports an unexpected payload without hiding the price", () => {
   assert.equal(result.status === "error" && result.hide, false);
 });
 
-test("pages the catalog oldest first, 100 products per request", async () => {
+test("price bands cover every price without gaps", () => {
+  assert.equal(SUPERMIX_PRICE_BANDS[0].from, null);
+  assert.equal(SUPERMIX_PRICE_BANDS.at(-1)?.to, null);
+  for (const [index, band] of SUPERMIX_PRICE_BANDS.slice(1).entries()) {
+    assert.equal(band.from, SUPERMIX_PRICE_BANDS[index].to);
+  }
+});
+
+test("pages a price band oldest first, 100 products per request", async () => {
   const urls: string[] = [];
 
   await withApi(
     (request) => {
       urls.push(request.url ?? "");
-      return { json: { products: [product("10")], pagination: { page: 3 } } };
+      return {
+        json: { products: [product("10")], pagination: { page: 3, total_count: 4321, total_pages: 44 } },
+      };
     },
     async (config) => {
-      const fetched = await fetchSupermixCatalogPage(3, config);
+      const fetched = await fetchSupermixCatalogPage({ from: 100, to: 200 }, 3, config);
       assert.equal(fetched.ok, true);
+      assert.equal(fetched.ok && fetched.totalPages, 44);
       assert.equal(fetched.ok && fetched.products.length, 1);
     }
   );
 
   assert.deepEqual(urls, [
-    "/api/storefront/v1/products?per_page=100&sort=created_at%3Aasc&page=3",
+    "/api/storefront/v1/products?per_page=100&sort_order=created_at%3Aasc&page=3&price_from=100&price_to=200",
   ]);
+});
+
+test("refuses a listing cut at the store's 10,000 product limit", async () => {
+  await withApi(
+    () => ({
+      json: { products: [product("10")], pagination: { page: 1, total_count: 10000, total_pages: 100 } },
+    }),
+    async (config) => {
+      assert.deepEqual(await fetchSupermixCatalogPage({ from: null, to: null }, 1, config), {
+        ok: false,
+        reason: "price_band_too_large",
+      });
+    }
+  );
+});
+
+test("reads every band to its last page, even if the store repeats pages past the end", async () => {
+  const requested: string[] = [];
+
+  await withApi(
+    (request) => {
+      const params = new URL(request.url!, "http://localhost").searchParams;
+      const from = params.get("price_from");
+      const to = params.get("price_to");
+      requested.push(`${from}-${to}:${params.get("page")}`);
+      const empty = from === "1000";
+      return {
+        json: {
+          products: empty ? [] : [product("10")],
+          pagination: { total_count: empty ? 0 : 150, total_pages: empty ? 0 : 2 },
+        },
+      };
+    },
+    async (config) => {
+      const catalog = await fetchSupermixCatalog(config, async () => {});
+      assert.equal(catalog.failure, null);
+      assert.equal(catalog.pages, 9);
+      assert.equal(catalog.products.length, 8);
+    }
+  );
+
+  assert.deepEqual(requested, [
+    "null-100:1",
+    "null-100:2",
+    "100-200:1",
+    "100-200:2",
+    "200-400:1",
+    "200-400:2",
+    "400-1000:1",
+    "400-1000:2",
+    "1000-null:1",
+  ]);
+});
+
+test("a band that fails stops the catalog and names the failure", async () => {
+  await withApi(
+    (request) => {
+      const capped = request.url!.includes("price_from=200");
+      return {
+        json: {
+          products: [product("10")],
+          pagination: { total_count: capped ? 10000 : 1, total_pages: capped ? 100 : 1 },
+        },
+      };
+    },
+    async (config) => {
+      const catalog = await fetchSupermixCatalog(config, async () => {});
+      assert.equal(catalog.failure, "catalog_200-400_page_1:price_band_too_large");
+      assert.equal(catalog.pages, 2);
+    }
+  );
 });
 
 test("treats a product 404 as gone, not as a request failure", async () => {
@@ -254,7 +338,7 @@ test("does not retry forbidden requests", async () => {
       return { status: 403, json: {} };
     },
     async (config) => {
-      assert.deepEqual(await fetchSupermixCatalogPage(1, config), {
+      assert.deepEqual(await fetchSupermixCatalogPage({ from: null, to: 100 }, 1, config), {
         ok: false,
         reason: "http_403",
       });

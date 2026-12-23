@@ -17,6 +17,20 @@ export const SUPERMIX_SHOP_ID = 14;
 export const SUPERMIX_ORIGIN = "https://supermix.com.do";
 export const SUPERMIX_CATALOG_PAGE_SIZE = 100;
 
+// Since 2026-12-22 a listing stops at 10,000 products and repeats its last page
+// for any later page number. The catalog has ~22k, so it is read in price bands
+// that each stay well under that (the largest had ~5,400 products then). Both
+// ends of a band are inclusive: a price on an edge comes back in two bands.
+export const SUPERMIX_MAX_LISTING_PRODUCTS = 10000;
+export type SupermixPriceBand = { from: number | null; to: number | null };
+export const SUPERMIX_PRICE_BANDS: SupermixPriceBand[] = [
+  { from: null, to: 100 },
+  { from: 100, to: 200 },
+  { from: 200, to: 400 },
+  { from: 400, to: 1000 },
+  { from: 1000, to: null },
+];
+
 const shopId = SUPERMIX_SHOP_ID;
 const USER_AGENT =
   "Mozilla/5.0 (compatible; SupermercadosRD-PriceSync/1.0; +https://supermercadosrd.com)";
@@ -371,27 +385,72 @@ async function getJson(url: string, config: SupermixApiConfig): Promise<ApiRespo
   return { ok: false, reason: lastReason };
 }
 
-/** One catalog page, oldest products first so pages stay stable while the job runs. */
+const catalogPageSchema = z.object({
+  products: z.array(z.unknown()),
+  pagination: z.object({ total_count: z.number(), total_pages: z.number() }),
+});
+
+/** One page of a price band, oldest products first so pages stay stable while the job runs. */
 export async function fetchSupermixCatalogPage(
+  band: SupermixPriceBand,
   page: number,
   config: SupermixApiConfig
-): Promise<{ ok: true; products: unknown[] } | { ok: false; reason: string }> {
+): Promise<{ ok: true; products: unknown[]; totalPages: number } | { ok: false; reason: string }> {
   const params = new URLSearchParams({
     per_page: String(SUPERMIX_CATALOG_PAGE_SIZE),
-    sort: "created_at:asc",
+    sort_order: "created_at:asc",
     page: String(page),
   });
+  if (band.from !== null) params.set("price_from", String(band.from));
+  if (band.to !== null) params.set("price_to", String(band.to));
   const response = await getJson(`${config.apiBaseUrl}/products?${params}`, config);
   if (!response.ok) {
     return response;
   }
 
-  const products = (response.body as { products?: unknown } | null)?.products;
-  if (response.status !== 200 || !Array.isArray(products)) {
+  const parsed = catalogPageSchema.safeParse(response.body);
+  if (response.status !== 200 || !parsed.success) {
     return { ok: false, reason: "invalid_catalog_payload" };
   }
 
-  return { ok: true, products };
+  // A full listing hides the products past its limit: the band must be split.
+  const { products, pagination } = parsed.data;
+  if (pagination.total_count >= SUPERMIX_MAX_LISTING_PRODUCTS) {
+    return { ok: false, reason: "price_band_too_large" };
+  }
+
+  return { ok: true, products, totalPages: pagination.total_pages };
+}
+
+/**
+ * The whole catalog, band by band. It stops at the first failure and names it,
+ * so a partial catalog is never taken for a complete one. A product on a band
+ * edge comes back twice.
+ */
+export async function fetchSupermixCatalog(
+  config: SupermixApiConfig,
+  beforeRequest: () => Promise<void>
+): Promise<{ products: unknown[]; pages: number; failure: string | null }> {
+  const products: unknown[] = [];
+  let pages = 0;
+
+  for (const band of SUPERMIX_PRICE_BANDS) {
+    let totalPages = 1;
+    for (let page = 1; page <= totalPages; page += 1) {
+      await beforeRequest();
+      const fetched = await fetchSupermixCatalogPage(band, page, config);
+      if (!fetched.ok) {
+        const failure = `catalog_${band.from ?? 0}-${band.to ?? "max"}_page_${page}:${fetched.reason}`;
+        return { products, pages, failure };
+      }
+
+      pages += 1;
+      totalPages = fetched.totalPages;
+      products.push(...fetched.products);
+    }
+  }
+
+  return { products, pages, failure: null };
 }
 
 /** Product detail by id or slug; `product` is null when Supermix no longer has it. */

@@ -25,9 +25,11 @@ updated revisions afterward. Organizer and PriceRD are outside this transition.
 `pnpm scrape:sync-supermix-prices` refreshes every Supermix price (`shopId=14`)
 through the public JSON API of Supermix's Vendabo storefront (Supermix left
 Shopify on 2026-10-07). It pages through the whole catalog, 100 products per
-request (~210 requests, 1.5–3 s apart), then looks up one by one only the
-visible rows missing from the listing (at most 300 per run). It runs in its own
-workflow every 6 hours and does not use the shared prices batch. `api` holds
+request (~230 requests, 1.5–3 s apart), in price bands because a listing stops at
+10,000 products and then repeats its last page (since 2026-12-22); a band that
+reaches that limit fails the run and must be split. Then it looks up one by one
+only the visible rows missing from the listing (at most 300 per run). It runs in
+its own workflow every 6 hours and does not use the shared prices batch. `api` holds
 the Supermix product id, or `<productId>:<variantId>` for a product that groups
 several variants (sizes, colors) with their own prices; each such product costs
 one extra request per run. Rows that only have a `/p/<slug>` URL get their id
