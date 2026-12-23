@@ -15,7 +15,7 @@ for (const name of [
 }
 
 const { bravoPriceFromPayload, bravoLocationInStock } = await import("./shops/bravo.js");
-const { pricesmartClubLocations } = await import("./shops/pricesmart.js");
+const { parseClubInventory, pricesmartClubLocations, scrapePricesmartPrice } = await import("./shops/pricesmart.js");
 const { toSirenaVtexPriceResult } = await import("./shops/sirena.js");
 const { toNacionalGraphqlPriceResult } = await import("./shops/nacional.js");
 const { magentoOutOfStockOnline } = await import("./shops/magento-graphql-batch.js");
@@ -127,7 +127,16 @@ test("Bravo: no availability fields means nothing is known", () => {
   assert.equal(result.status === "ok" && "locations" in result, false);
 });
 
-test("PriceSmart: one row per Dominican club with a known availability, priced or not", () => {
+const pricesmartInventory = (clubs: Record<string, number>) => ({
+  channels: {
+    results: Object.entries(clubs).map(([key, units]) => ({
+      channel: { key },
+      availability: { isOnStock: units > 0, availableQuantity: units },
+    })),
+  },
+});
+
+test("PriceSmart: one row per Dominican club that lists the product, priced or not", () => {
   const candidate = (club: string) => ({
     country: "DO",
     club,
@@ -142,21 +151,93 @@ test("PriceSmart: one row per Dominican club with a known availability, priced o
 
   const clubs = pricesmartClubLocations(
     [
-      availability("6801", "false"),
+      availability("6801", "true"),
+      availability("6802", "false"),
       availability("6804", "true"),
       availability("68", "true"),
       availability("6805", null),
       availability("7001", "true", "CR"),
-      availability("6801", "true"),
+      availability("6801", "false"),
+      availability("6806", "true"),
+      availability("6807", "true"),
     ],
-    // Only Los Prados has a price: Arroyo Hondo's availability still counts.
-    [candidate("6801")]
+    // Only Los Prados has a price: Arroyo Hondo's stock still counts.
+    [candidate("6801")],
+    parseClubInventory(
+      pricesmartInventory({ "68": 50, "6801": 0, "6802": 9999, "6804": 17, "6805": 3, "6806": 9999, "7001": 8 })
+    )
   );
 
   assert.deepEqual(clubs, [
-    { externalId: "6801", available: false, stock: null, currentPrice: "1250", regularPrice: "1400" },
-    { externalId: "6804", available: true, stock: null, currentPrice: null, regularPrice: null },
+    // Listed, but nothing left: out of stock (Anthon Berg 440452, 2026-12-23).
+    { externalId: "6801", available: false, stock: 0, currentPrice: "1250", regularPrice: "1400" },
+    // 9999 is not a count, and a club that does not sell it stays out.
+    { externalId: "6802", available: false, stock: null, currentPrice: null, regularPrice: null },
+    { externalId: "6804", available: true, stock: 17, currentPrice: null, regularPrice: null },
+    { externalId: "6806", available: true, stock: null, currentPrice: null, regularPrice: null },
+    // 6807 is listed without inventory: not known, so no row.
   ]);
+});
+
+test("PriceSmart: a product out of stock in every club is out of stock online, and no inventory is no signal", async () => {
+  const clubs = ["6801", "6802", "68"];
+  const byClub = (value: string) =>
+    JSON.stringify(clubs.map((club) => ({ country: "DO", club, value })));
+  const realFetch = globalThis.fetch;
+  const scrape = async (availability: unknown) => {
+    globalThis.fetch = async () =>
+      Response.json({
+        data: {
+          products: {
+            results: [
+              {
+                masterData: {
+                  current: {
+                    allVariants: [
+                      {
+                        attributesRaw: [
+                          { name: "unit_price", value: byClub("1045.0") },
+                          { name: "product_availability", value: byClub("true") },
+                        ],
+                        availability,
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      });
+    try {
+      const result = await scrapePricesmartPrice({
+        shopId: 5,
+        url: "https://www.pricesmart.com/es-do/producto/x-440452/440452",
+        api: "440452",
+      });
+      assert.equal(result.status, "ok");
+      if (result.status !== "ok") throw new Error("not ok");
+      assert.equal(result.currentPrice, "1045.0");
+      assert.equal(result.locationId, "6801");
+      return result;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+
+  const out = await scrape(pricesmartInventory({ "6801": 0, "6802": 0, "68": 0 }));
+  assert.equal(out.outOfStockOnline, true);
+  assert.equal(out.locations?.length, 2);
+
+  const some = await scrape(pricesmartInventory({ "6801": 0, "6802": 4, "68": 4 }));
+  assert.equal(some.outOfStockOnline, false);
+
+  // Partial, missing or changed inventory: the price is saved and the stored clubs stay.
+  for (const unknown of [pricesmartInventory({ "6801": 5 }), undefined, null, { channels: "new shape" }]) {
+    const result = await scrape(unknown);
+    assert.equal("outOfStockOnline" in result, false);
+    assert.equal("locations" in result, false);
+  }
 });
 
 test("Sirena VTEX: IsAvailable false keeps the price, out of stock online", () => {

@@ -54,6 +54,8 @@ const responseSchema = z.object({
                       value: z.unknown(),
                     })
                   ),
+                  // Read apart (parseClubInventory): a change here must not cost the price.
+                  availability: z.unknown(),
                 })
               ),
             }),
@@ -79,6 +81,27 @@ const pricesmartLocationAttributeSchema = z.array(
     value: z.unknown(),
   })
 );
+
+const pricesmartInventorySchema = z.object({
+  channels: z.object({
+    results: z.array(
+      z.object({
+        channel: z.object({ key: z.string() }).nullish(),
+        availability: z
+          .object({
+            isOnStock: z.boolean().nullish(),
+            availableQuantity: z.number().nullish(),
+          })
+          .nullish(),
+      })
+    ),
+  }),
+});
+
+// What PriceSmart sends for what it does not count (meat, bakery): not real units.
+const PRICESMART_UNCOUNTED_STOCK = 9999;
+
+type PricesmartClubInventory = Map<string, { inStock: boolean; units: number | null }>;
 
 type PricesmartProductResult = z.infer<
   typeof responseSchema
@@ -557,7 +580,11 @@ export async function scrapePricesmartPrice(
     return error(shopId, "source_unit_mismatch", false, true);
   }
 
-  const locations = pricesmartClubLocations(availabilityEntries, locationCandidates);
+  const locations = pricesmartClubLocations(
+    availabilityEntries,
+    locationCandidates,
+    parseClubInventory(currentProduct.allVariants[0]?.availability)
+  );
 
   return withStock(
     ok(
@@ -569,8 +596,8 @@ export async function scrapePricesmartPrice(
       unitUpdate,
       null
     ),
-    // Out of stock online only when no club in the country has it. A priced
-    // club without a known availability means a partial answer: nothing is
+    // Out of stock online only when no club in the country has it. A listed or
+    // priced club without a known stock means a partial answer: nothing is
     // known then, and the stored clubs stay.
     locations.length === 0 ||
       availabilityEntries.some(
@@ -591,28 +618,55 @@ export async function scrapePricesmartPrice(
   );
 }
 
+/** Each club's inventory by its code; a club without a clear answer is left out. */
+export function parseClubInventory(value: unknown): PricesmartClubInventory {
+  const inventory: PricesmartClubInventory = new Map();
+  const parsed = pricesmartInventorySchema.safeParse(value);
+  if (!parsed.success) {
+    return inventory;
+  }
+
+  for (const { channel, availability } of parsed.data.channels.results) {
+    if (channel && typeof availability?.isOnStock === "boolean") {
+      inventory.set(channel.key, {
+        inStock: availability.isOnStock,
+        units: availability.availableQuantity ?? null,
+      });
+    }
+  }
+
+  return inventory;
+}
+
 /**
- * Each Dominican club with a known availability, from product_availability
- * (a club out of stock may carry no price of its own), with its price when it
- * has one; "68" is the country, not a club.
+ * Each Dominican club that lists the product, with its price when it has one;
+ * "68" is the country, not a club. In stock takes both signals, as on the
+ * store's own page: product_availability says the club sells it (it stays
+ * "true" with nothing left), the inventory says there is some now.
  */
 export function pricesmartClubLocations(
   availabilityEntries: PricesmartLocationAttribute[],
-  candidates: PricesmartLocationCandidate[]
+  candidates: PricesmartLocationCandidate[],
+  inventory: PricesmartClubInventory
 ): ScrapeLocationAvailability[] {
   const clubs = new Map<string, ScrapeLocationAvailability>();
   for (const entry of availabilityEntries) {
     const club = entry.club;
-    const available = parseBooleanAttribute(
+    const listed = parseBooleanAttribute(
       entry.value === undefined || entry.value === null ? null : String(entry.value)
     );
     if (
       entry.country !== "DO" ||
       !club ||
       club === PRICESMART_DO_DEFAULT_LOCATION_ID ||
-      available === null ||
+      listed === null ||
       clubs.has(club)
     ) {
+      continue;
+    }
+
+    const stock = inventory.get(club);
+    if (listed && !stock) {
       continue;
     }
 
@@ -621,8 +675,9 @@ export function pricesmartClubLocations(
     );
     clubs.set(club, {
       externalId: club,
-      available,
-      stock: null,
+      available: listed && stock?.inStock === true,
+      stock:
+        stock === undefined || stock.units === PRICESMART_UNCOUNTED_STOCK ? null : stock.units,
       currentPrice: priced?.currentPrice ?? null,
       regularPrice: priced?.regularPrice ?? null,
     });
