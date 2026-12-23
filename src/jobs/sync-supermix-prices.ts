@@ -10,6 +10,7 @@ import { closeDb, db } from "../db/client.js";
 import { products, productsShopsPrices } from "../db/schema.js";
 import { error, notFound } from "../result.js";
 import {
+  SUPERMIX_PRICE_BANDS,
   SUPERMIX_SHOP_ID,
   extractSupermixPurchaseTerms,
   fetchSupermixCatalogPage,
@@ -25,14 +26,13 @@ import type { ScrapePriceResult } from "../types.js";
 import { randomDelay } from "../utils.js";
 
 // Refreshes every Supermix price (visible and hidden) by paging through the
-// public catalog API (~210 requests), then looks up only the products missing
+// public catalog API (~230 requests), then looks up only the products missing
 // from the listing. It runs on its own schedule and never touches the shared
 // prices batch, so other shops are unaffected.
 
 // A real catalog has ~20k products; far fewer means the listing broke, and
 // rows missing from it must not be hidden on that evidence.
 const MIN_CATALOG_PRODUCTS = 5000;
-const MAX_CATALOG_PAGES = 1000;
 
 function parseArgs(argv: string[]) {
   const args = new Map<string, string>();
@@ -256,28 +256,37 @@ async function main() {
 
   // A one-product run looks the product up directly instead of paging the catalog.
   if (targetProductId === null) {
-    for (let page = 1; page <= MAX_CATALOG_PAGES; page += 1) {
-      await paceRequest();
-      const fetched = await fetchSupermixCatalogPage(page, config);
-      if (!fetched.ok) {
-        requestFailures.push(`catalog_page_${page}:${fetched.reason}`);
-        break;
-      }
-
-      catalogPages = page;
-      if (fetched.products.length === 0) {
-        catalogComplete = productsById.size >= MIN_CATALOG_PRODUCTS;
-        if (!catalogComplete) {
-          requestFailures.push(`catalog_too_small:${productsById.size}`);
+    for (const band of SUPERMIX_PRICE_BANDS) {
+      let totalPages = 1;
+      for (let page = 1; page <= totalPages; page += 1) {
+        await paceRequest();
+        const fetched = await fetchSupermixCatalogPage(band, page, config);
+        if (!fetched.ok) {
+          requestFailures.push(
+            `catalog_${band.from ?? 0}-${band.to ?? "max"}_page_${page}:${fetched.reason}`
+          );
+          break;
         }
-        break;
+
+        catalogPages += 1;
+        totalPages = fetched.totalPages;
+        for (const product of fetched.products) {
+          const id = productIdOf(product);
+          const slug = productSlugOf(product);
+          if (id) productsById.set(id, product);
+          if (slug) productsBySlug.set(slug, product);
+        }
       }
 
-      for (const product of fetched.products) {
-        const id = productIdOf(product);
-        const slug = productSlugOf(product);
-        if (id) productsById.set(id, product);
-        if (slug) productsBySlug.set(slug, product);
+      if (requestFailures.length > 0) {
+        break;
+      }
+    }
+
+    if (requestFailures.length === 0) {
+      catalogComplete = productsById.size >= MIN_CATALOG_PRODUCTS;
+      if (!catalogComplete) {
+        requestFailures.push(`catalog_too_small:${productsById.size}`);
       }
     }
   }
