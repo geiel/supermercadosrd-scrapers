@@ -10,10 +10,9 @@ import { closeDb, db } from "../db/client.js";
 import { products, productsShopsPrices } from "../db/schema.js";
 import { error, notFound } from "../result.js";
 import {
-  SUPERMIX_PRICE_BANDS,
   SUPERMIX_SHOP_ID,
   extractSupermixPurchaseTerms,
-  fetchSupermixCatalogPage,
+  fetchSupermixCatalog,
   fetchSupermixProduct,
   getSupermixApiConfig,
   isLegacySupermixUrl,
@@ -256,43 +255,27 @@ async function main() {
 
   // A one-product run looks the product up directly instead of paging the catalog.
   if (targetProductId === null) {
-    for (const band of SUPERMIX_PRICE_BANDS) {
-      let totalPages = 1;
-      for (let page = 1; page <= totalPages; page += 1) {
-        await paceRequest();
-        const fetched = await fetchSupermixCatalogPage(band, page, config);
-        if (!fetched.ok) {
-          requestFailures.push(
-            `catalog_${band.from ?? 0}-${band.to ?? "max"}_page_${page}:${fetched.reason}`
-          );
-          break;
-        }
-
-        catalogPages += 1;
-        totalPages = fetched.totalPages;
-        for (const product of fetched.products) {
-          const id = productIdOf(product);
-          const slug = productSlugOf(product);
-          if (id) productsById.set(id, product);
-          if (slug) productsBySlug.set(slug, product);
-        }
-      }
-
-      if (requestFailures.length > 0) {
-        break;
-      }
+    const catalog = await fetchSupermixCatalog(config, paceRequest);
+    catalogPages = catalog.pages;
+    for (const product of catalog.products) {
+      const id = productIdOf(product);
+      const slug = productSlugOf(product);
+      if (id) productsById.set(id, product);
+      if (slug) productsBySlug.set(slug, product);
     }
 
-    if (requestFailures.length === 0) {
-      catalogComplete = productsById.size >= MIN_CATALOG_PRODUCTS;
-      if (!catalogComplete) {
-        requestFailures.push(`catalog_too_small:${productsById.size}`);
-      }
+    catalogComplete = catalog.failure === null && productsById.size >= MIN_CATALOG_PRODUCTS;
+    if (catalog.failure !== null) {
+      requestFailures.push(catalog.failure);
+    } else if (!catalogComplete) {
+      requestFailures.push(`catalog_too_small:${productsById.size}`);
     }
   }
 
   // The listing only shows a "desde" price for products with variants, so each
-  // such product is fetched once and every linked variant is priced from it.
+  // such product is fetched once and every linked variant is priced from it. One
+  // that left the listing is still fetched while a linked price is visible, so
+  // it is hidden only when Supermix says it is gone.
   const variantRows = new Map<string, ShopPriceRow[]>();
   for (const [row, { id, variantId }] of references) {
     if (id && variantId) {
@@ -304,7 +287,7 @@ async function main() {
   let variantLookups = 0;
   for (const [id, linkedRows] of variantRows) {
     let product: unknown = null;
-    if (!catalogComplete || productsById.has(id)) {
+    if (!catalogComplete || productsById.has(id) || linkedRows.some((row) => !row.hidden)) {
       variantLookups += 1;
       await paceRequest();
       const fetched = await fetchSupermixProduct(id, config);

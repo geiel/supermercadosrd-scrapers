@@ -422,6 +422,37 @@ export async function fetchSupermixCatalogPage(
   return { ok: true, products, totalPages: pagination.total_pages };
 }
 
+/**
+ * The whole catalog, band by band. It stops at the first failure and names it,
+ * so a partial catalog is never taken for a complete one. A product on a band
+ * edge comes back twice.
+ */
+export async function fetchSupermixCatalog(
+  config: SupermixApiConfig,
+  beforeRequest: () => Promise<void>
+): Promise<{ products: unknown[]; pages: number; failure: string | null }> {
+  const products: unknown[] = [];
+  let pages = 0;
+
+  for (const band of SUPERMIX_PRICE_BANDS) {
+    let totalPages = 1;
+    for (let page = 1; page <= totalPages; page += 1) {
+      await beforeRequest();
+      const fetched = await fetchSupermixCatalogPage(band, page, config);
+      if (!fetched.ok) {
+        const failure = `catalog_${band.from ?? 0}-${band.to ?? "max"}_page_${page}:${fetched.reason}`;
+        return { products, pages, failure };
+      }
+
+      pages += 1;
+      totalPages = fetched.totalPages;
+      products.push(...fetched.products);
+    }
+  }
+
+  return { products, pages, failure: null };
+}
+
 /** Product detail by id or slug; `product` is null when Supermix no longer has it. */
 export async function fetchSupermixProduct(
   idOrSlug: string,

@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   SUPERMIX_PRICE_BANDS,
   extractSupermixPurchaseTerms,
+  fetchSupermixCatalog,
   fetchSupermixCatalogPage,
   fetchSupermixProduct,
   isLegacySupermixUrl,
@@ -236,6 +237,63 @@ test("refuses a listing cut at the store's 10,000 product limit", async () => {
         ok: false,
         reason: "price_band_too_large",
       });
+    }
+  );
+});
+
+test("reads every band to its last page, even if the store repeats pages past the end", async () => {
+  const requested: string[] = [];
+
+  await withApi(
+    (request) => {
+      const params = new URL(request.url!, "http://localhost").searchParams;
+      const from = params.get("price_from");
+      const to = params.get("price_to");
+      requested.push(`${from}-${to}:${params.get("page")}`);
+      const empty = from === "1000";
+      return {
+        json: {
+          products: empty ? [] : [product("10")],
+          pagination: { total_count: empty ? 0 : 150, total_pages: empty ? 0 : 2 },
+        },
+      };
+    },
+    async (config) => {
+      const catalog = await fetchSupermixCatalog(config, async () => {});
+      assert.equal(catalog.failure, null);
+      assert.equal(catalog.pages, 9);
+      assert.equal(catalog.products.length, 8);
+    }
+  );
+
+  assert.deepEqual(requested, [
+    "null-100:1",
+    "null-100:2",
+    "100-200:1",
+    "100-200:2",
+    "200-400:1",
+    "200-400:2",
+    "400-1000:1",
+    "400-1000:2",
+    "1000-null:1",
+  ]);
+});
+
+test("a band that fails stops the catalog and names the failure", async () => {
+  await withApi(
+    (request) => {
+      const capped = request.url!.includes("price_from=200");
+      return {
+        json: {
+          products: [product("10")],
+          pagination: { total_count: capped ? 10000 : 1, total_pages: capped ? 100 : 1 },
+        },
+      };
+    },
+    async (config) => {
+      const catalog = await fetchSupermixCatalog(config, async () => {});
+      assert.equal(catalog.failure, "catalog_200-400_page_1:price_band_too_large");
+      assert.equal(catalog.pages, 2);
     }
   );
 });
