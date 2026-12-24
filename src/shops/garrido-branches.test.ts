@@ -94,6 +94,10 @@ test("Garrido: a branch without an answer is unknown, never out of stock", async
   assert.equal(priced.status === "ok" && priced.currentPrice, "560");
   assert.equal(priced.status === "ok" && "locations" in priced, false);
 
+  answerWith([has(product(560)), { ...has(), errors: [{ message: "timeout" }] }]);
+  const emptyWithErrors = await scrape();
+  assert.equal(emptyWithErrors.status === "ok" && "locations" in emptyWithErrors, false);
+
   // Without the first branch the price and the availability are both unknown.
   for (const answers of [[failed, has(product(560))], [has(), failed], [has()], { errors: [] }]) {
     answerWith(answers);

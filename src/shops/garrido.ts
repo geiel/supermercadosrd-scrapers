@@ -69,6 +69,8 @@ const productSchema = z.object({
 });
 
 const responseSchema = z.object({
+  // An answer with errors is no answer, even if it brings an empty list.
+  errors: z.array(z.unknown()).max(0).nullish(),
   data: z.object({
     getProductsBySKU: z.array(productSchema),
   }),
