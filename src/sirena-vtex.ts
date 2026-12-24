@@ -218,6 +218,11 @@ function getDefaultSellerSelection(product: SirenaVtexProduct) {
   return null;
 }
 
+/** The SKU whose price normalizeSirenaVtexProduct reads. */
+export function sirenaVtexPricedSkuId(product: SirenaVtexProduct) {
+  return normalizeString(getDefaultSellerSelection(product)?.item.itemId) || null;
+}
+
 function toPositiveNumber(value: unknown) {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;

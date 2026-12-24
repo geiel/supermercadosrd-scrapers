@@ -84,6 +84,16 @@ scrapers.
   counts when its `linkText` is that slug. An `fq=productId:<id>` API is looked
   up by product id. Rows on the old `st.sirena.do` API, or on an EAN API, stay
   in the per-product batch.
+  After the prices, the same run reads the branches: each one is a VTEX seller
+  (its code in `shop_locations`), and one checkout simulation of up to 300
+  items asks the 37 branches for 8 products. A run reads 2,400 offers
+  (`--max-branch-rows`), the longest unread first, so each one is read about
+  twice a day with ~300 requests per run. Only "in stock" or not is kept: the
+  price is the same in every branch and VTEX caps the units at 50. The
+  catalog's `IsAvailable` is the Churchill branch's stock, so once an offer's
+  branches are read they alone decide "agotado online". A branch that closes
+  must be set `active = false` in `shop_locations`; a new one must be added
+  there (its site lists them at `/api/checkout/pub/pickup-points`).
 - Nacional: GraphQL (store `app_nacional_store_view`; from 2026-11-18
   `default` counted products without listing them, on and off) `final_price`,
   the price the Nacional website shows and charges, as for Jumbo and Merca
