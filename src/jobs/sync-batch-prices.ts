@@ -1083,10 +1083,14 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
       }
 
       if (ccnRead.length > 0) {
-        const silent = silentCcnBranches(codes, ccnRead.map((item) => item.result.locations ?? []));
+        // A few products (a retry) may well be missing from a small branch.
+        const silent =
+          ccnRead.length >= CCN_PRODUCTS_PER_BRANCH_REQUEST
+            ? silentCcnBranches(codes, ccnRead.map((item) => item.result.locations ?? []))
+            : [];
         if (silent.length === 0) {
           writeBranches(ccnRead);
-        } else if (ccnRead.length >= CCN_PRODUCTS_PER_BRANCH_REQUEST) {
+        } else {
           // Closed or not answering: what was stored stays.
           report.failures.push(`silent_branches:${silent.join(",")}`);
         }
