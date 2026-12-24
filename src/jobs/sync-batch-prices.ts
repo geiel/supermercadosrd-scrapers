@@ -98,8 +98,10 @@ const SIRENA_BRANCH_ROWS_PER_RUN = 2400;
 // Three rounds missed: the branches shown are too old.
 const SIRENA_BRANCH_MAX_AGE_HOURS = 36;
 // Some offers without an answer are asked again every run; the run fails when
-// this share of the asked ones has none, or this many are too old.
+// this share of the asked ones has none (and at least this many), or too many
+// are too old.
 const SIRENA_BRANCH_MAX_UNANSWERED_SHARE = 0.05;
+const SIRENA_BRANCH_MIN_UNANSWERED_TO_FAIL = 50;
 const SIRENA_BRANCH_MAX_STALE = 200;
 
 function parseArgs(argv: string[]) {
@@ -283,9 +285,11 @@ async function countStaleSirenaBranches() {
         eq(productsShopsLocations.shopId, productsShopsPrices.shopId)
       )
     )
+    .innerJoin(shopLocations, eq(shopLocations.id, productsShopsLocations.locationId))
     .where(
       and(
         eq(productsShopsPrices.shopId, 1),
+        eq(shopLocations.active, true),
         productIsActive,
         batchPriceRowCondition,
         priceIsVisible,
@@ -950,7 +954,7 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
             // As with prices: a passing error is asked again, and a product
             // that breaks the request ends up alone.
             const half = Math.ceil(group.length / 2);
-            groups.push(
+            groups.unshift(
               { group: group.slice(0, half), split: true },
               { group: group.slice(half), split: true }
             );
@@ -998,7 +1002,10 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
 
     if (
       report.branchUnanswered >
-      Math.max(options.maxSplitRequests, branchQueue.length * SIRENA_BRANCH_MAX_UNANSWERED_SHARE)
+      Math.max(
+        SIRENA_BRANCH_MIN_UNANSWERED_TO_FAIL,
+        branchQueue.length * SIRENA_BRANCH_MAX_UNANSWERED_SHARE
+      )
     ) {
       report.failures.push(`branches_unanswered_${report.branchUnanswered}`);
     }
