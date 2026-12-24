@@ -1,9 +1,6 @@
 import { z } from "zod";
 import { PLAZA_LAMA_GRAPHQL_URL } from "../api-endpoints.js";
-import {
-  GARRIDO_STORE_REFERENCES,
-  GARRIDO_DEFAULT_STORE_REFERENCE,
-} from "../garrido-locations.js";
+import { GARRIDO_STORE_REFERENCES } from "../garrido-locations.js";
 import { fetchWithRetry, getGarridoHeaders } from "../http-client.js";
 import { error, notFound, ok } from "../result.js";
 import {
@@ -15,6 +12,7 @@ import {
 import { parseProductUnit } from "../unit-utils.js";
 import type {
   FetchWithRetryConfig,
+  ScrapeLocationAvailability,
   ScrapePriceInput,
   ScrapePriceResult,
 } from "../types.js";
@@ -70,13 +68,13 @@ const productSchema = z.object({
     .optional(),
 });
 
-const responseSchema = z.array(
-  z.object({
-    data: z.object({
-      getProductsBySKU: z.array(productSchema).default([]),
-    }),
-  })
-);
+const responseSchema = z.object({
+  // An answer with errors is no answer, even if it brings an empty list.
+  errors: z.array(z.unknown()).max(0).nullish(),
+  data: z.object({
+    getProductsBySKU: z.array(productSchema),
+  }),
+});
 
 type GarridoProduct = z.infer<typeof productSchema>;
 type GarridoPurchaseFields = Pick<
@@ -147,17 +145,21 @@ function getGarridoSkuCandidates(input: ScrapePriceInput) {
   return skuCandidates;
 }
 
-async function fetchGarridoProduct(
+/**
+ * The product at every branch, in the order of GARRIDO_STORE_REFERENCES: one
+ * request with one operation per branch. null = the branch does not have it,
+ * undefined = no usable answer for that branch.
+ */
+async function fetchGarridoBranches(
   sku: string,
-  storeReference: string,
   requestConfig?: FetchWithRetryConfig
-) {
+): Promise<Array<GarridoProduct | null | undefined>> {
   const response = await fetchWithRetry(
     PLAZA_LAMA_GRAPHQL_URL,
     {
       method: "POST",
-      body: JSON.stringify([
-        {
+      body: JSON.stringify(
+        GARRIDO_STORE_REFERENCES.map((storeReference) => ({
           operationName: "GetProductsBySKU",
           variables: {
             getProductsBySKUInput: {
@@ -167,28 +169,22 @@ async function fetchGarridoProduct(
             },
           },
           query,
-        },
-      ]),
+        }))
+      ),
       headers: getGarridoHeaders(),
     },
     requestConfig
   );
 
-  if (!response) {
-    return undefined;
-  }
+  const jsonResponse: unknown = await response?.json().catch(() => null);
+  const answers = Array.isArray(jsonResponse) ? jsonResponse : [];
 
-  const jsonResponse: unknown = await response.json().catch(() => null);
-  if (!jsonResponse) {
-    return undefined;
-  }
-
-  const parsed = responseSchema.safeParse(jsonResponse);
-  if (!parsed.success) {
-    return undefined;
-  }
-
-  return parsed.data[0]?.data.getProductsBySKU[0] ?? null;
+  return GARRIDO_STORE_REFERENCES.map((_, index) => {
+    const parsed = responseSchema.safeParse(answers[index]);
+    return parsed.success
+      ? (parsed.data.data.getProductsBySKU[0] ?? null)
+      : undefined;
+  });
 }
 
 function getActivePrice(product: GarridoProduct) {
@@ -290,6 +286,56 @@ function toGarridoPriceString(price: number, product: GarridoProduct) {
   return String(roundedPrice);
 }
 
+function isGarridoProductAvailable(
+  product: GarridoProduct | null | undefined
+): product is GarridoProduct {
+  return Boolean(
+    product && product.isActive !== false && product.isAvailable !== false
+  );
+}
+
+function getGarridoPrices(product: GarridoProduct) {
+  const currentPrice = getActivePrice(product);
+  if (typeof currentPrice !== "number" || !Number.isFinite(currentPrice)) {
+    return null;
+  }
+
+  return {
+    currentPrice: toGarridoPriceString(currentPrice, product),
+    regularPrice:
+      typeof product.price === "number" && product.price !== currentPrice
+        ? toGarridoPriceString(product.price, product)
+        : null,
+  };
+}
+
+/**
+ * Units are left out: `stock` read 8 for 282 of 287 answers (2026-12-24), so
+ * it is a cap, not a count.
+ */
+function garridoLocations(
+  branches: Array<GarridoProduct | null | undefined>
+): ScrapeLocationAvailability[] | undefined {
+  // A branch that did not answer is unknown, not out of stock.
+  if (branches.some((product) => product === undefined)) {
+    return undefined;
+  }
+
+  return GARRIDO_STORE_REFERENCES.map((externalId, index) => {
+    const product = branches[index];
+    const available = isGarridoProductAvailable(product);
+    const prices = available ? getGarridoPrices(product) : null;
+
+    return {
+      externalId,
+      available,
+      stock: null,
+      currentPrice: prices?.currentPrice ?? null,
+      regularPrice: prices?.regularPrice ?? null,
+    };
+  });
+}
+
 export async function scrapeGarridoPrice(
   input: ScrapePriceInput,
   requestConfig?: FetchWithRetryConfig
@@ -300,44 +346,37 @@ export async function scrapeGarridoPrice(
   }
 
   for (const sku of skuCandidates) {
-    for (const storeReference of GARRIDO_STORE_REFERENCES) {
-      const product = await fetchGarridoProduct(sku, storeReference, requestConfig);
+    const branches = await fetchGarridoBranches(sku, requestConfig);
+
+    // The price comes from the first branch that has it.
+    for (const [index, storeReference] of GARRIDO_STORE_REFERENCES.entries()) {
+      const product = branches[index];
 
       if (product === undefined) {
         return error(shopId, "request_failed", true, false);
       }
 
-      if (product === null) {
+      if (!isGarridoProductAvailable(product)) {
         continue;
       }
 
-      if (product.isActive === false || product.isAvailable === false) {
-        continue;
-      }
-
-      const currentPrice = getActivePrice(product);
-      if (typeof currentPrice !== "number" || !Number.isFinite(currentPrice)) {
+      const prices = getGarridoPrices(product);
+      if (!prices) {
         return error(shopId, "price_not_found", false, false);
       }
 
-      const regularPrice =
-        typeof product.price === "number" && product.price !== currentPrice
-          ? toGarridoPriceString(product.price, product)
-          : null;
-      const canonicalUrl = `https://www.garrido.com.do/p/${encodeURIComponent(
-        product.sku || sku
-      )}`;
-      const purchaseTerms = extractGarridoPurchaseTerms(product, input);
-
-      return ok(
+      const locations = garridoLocations(branches);
+      const result = ok(
         shopId,
-        toGarridoPriceString(currentPrice, product),
-        regularPrice,
-        storeReference || GARRIDO_DEFAULT_STORE_REFERENCE,
-        canonicalUrl,
+        prices.currentPrice,
+        prices.regularPrice,
+        storeReference,
+        `https://www.garrido.com.do/p/${encodeURIComponent(product.sku || sku)}`,
         undefined,
-        purchaseTerms
+        extractGarridoPurchaseTerms(product, input)
       );
+
+      return locations ? { ...result, locations } : result;
     }
   }
 
