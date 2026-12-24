@@ -1,4 +1,5 @@
 import {
+  bigint,
   boolean,
   doublePrecision,
   index,
@@ -131,6 +132,31 @@ export const productsShopsLocations = pgTable(
       columns: [table.productId, table.locationId],
       name: "products_shops_locations_pkey",
     }),
+  ]
+);
+
+// A branch's price when it is not the offer's: a row each time either changes,
+// and one when they match again. No row: it has always matched.
+export const productsShopsLocationsPriceHistory = pgTable(
+  "products_shops_locations_price_history",
+  {
+    id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    productId: integer("productId").notNull(),
+    shopId: integer("shopId").notNull(),
+    locationId: integer("locationId").notNull(),
+    currentPrice: numeric("currentPrice").notNull(),
+    regularPrice: numeric("regularPrice"),
+    // The offer's price, read at the same time.
+    offerPrice: numeric("offerPrice").notNull(),
+    observedAt: timestamp("observedAt", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index("products_shops_locations_price_history_last_idx").on(
+      table.productId,
+      table.shopId,
+      table.locationId,
+      table.id.desc()
+    ),
   ]
 );
 

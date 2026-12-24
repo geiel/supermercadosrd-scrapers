@@ -1,11 +1,13 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "./client.js";
 import {
   productsShopsLocations,
+  productsShopsLocationsPriceHistory,
   productsShopsPrices,
   shopLocations,
 } from "./schema.js";
 import {
+  branchPricesToRecord,
   buildOfferLocationValues,
   diffOfferLocations,
   resolveEffectiveOutOfStockOnline,
@@ -19,7 +21,7 @@ import type { ScrapeLocationAvailability, ScrapePriceSuccess } from "../types.js
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type StockSignalResult = Pick<
   ScrapePriceSuccess,
-  "outOfStockOnline" | "locations" | "shopName"
+  "outOfStockOnline" | "locations" | "shopName" | "currentPrice"
 >;
 
 export type StockSignalOffer = OfferKey & { url: string; api: string | null };
@@ -73,16 +75,50 @@ async function resolveLocationIds(
   return ids;
 }
 
+/** Adds to the history the branch prices that part from their offer's, or meet it again. */
+async function recordBranchPrices(
+  tx: Tx,
+  shopId: number,
+  values: OfferLocationValue[],
+  offerPrices: ReadonlyMap<number, string>
+) {
+  const priced = values.filter((value) => value.currentPrice !== null);
+  if (priced.length === 0) return;
+
+  const history = productsShopsLocationsPriceHistory;
+  const last = await tx
+    .selectDistinctOn([history.productId, history.locationId], {
+      productId: history.productId,
+      locationId: history.locationId,
+      currentPrice: history.currentPrice,
+      offerPrice: history.offerPrice,
+    })
+    .from(history)
+    .where(
+      and(
+        eq(history.shopId, shopId),
+        inArray(history.productId, [...new Set(priced.map((value) => value.productId))])
+      )
+    )
+    .orderBy(history.productId, history.locationId, desc(history.id));
+
+  const records = branchPricesToRecord(priced, offerPrices, last);
+  for (let i = 0; i < records.length; i += LOCATION_UPSERT_CHUNK_SIZE) {
+    await tx.insert(history).values(records.slice(i, i + LOCATION_UPSERT_CHUNK_SIZE));
+  }
+}
+
 /**
  * Replaces the offer's branch rows with what the store says now: upserts the
  * listed branches and deletes the ones it no longer lists. Returns whether
- * anything a reader sees changed (availability, few or no units, a price).
+ * anything a reader sees changed (availability, few or no units).
  */
 async function syncOfferLocations(
   tx: Tx,
   offer: OfferKey,
   byCode: Map<string, ScrapeLocationAvailability>,
-  ids: Map<string, BranchRef>
+  ids: Map<string, BranchRef>,
+  offerPrice: string
 ): Promise<boolean> {
   const observedAt = new Date();
   const values = buildOfferLocationValues(offer, byCode, ids, observedAt);
@@ -97,7 +133,7 @@ async function syncOfferLocations(
       )
     );
 
-  const { changed, staleLocationIds } = diffOfferLocations(existing, values);
+  const { changed, staleLocationIds } = diffOfferLocations(existing, values, ids);
 
   if (values.length > 0) {
     await tx
@@ -117,6 +153,8 @@ async function syncOfferLocations(
         },
       });
   }
+
+  await recordBranchPrices(tx, offer.shopId, values, new Map([[offer.productId, offerPrice]]));
 
   if (staleLocationIds.length > 0) {
     await tx
@@ -192,7 +230,7 @@ export async function applyStockSignals(
       }
 
       if (ids) {
-        changed = (await syncOfferLocations(tx, offer, byCode, ids)) || changed;
+        changed = (await syncOfferLocations(tx, offer, byCode, ids, result.currentPrice)) || changed;
       }
       return changed;
     });
@@ -254,6 +292,7 @@ export async function applyStockSignalsBatch(
       );
       return {
         offer,
+        offerPrice: result.currentPrice,
         outOfStockOnline: resolveEffectiveOutOfStockOnline(
           byCode,
           ids,
@@ -347,7 +386,8 @@ export async function applyStockSignalsBatch(
           const existing = existingByProductId.get(item.offer.productId) ?? [];
           const { changed, staleLocationIds } = diffOfferLocations(
             existing,
-            item.values
+            item.values,
+            ids
           );
           if (changed) {
             itemChanged = true;
@@ -396,6 +436,13 @@ export async function applyStockSignalsBatch(
               },
             });
         }
+
+        await recordBranchPrices(
+          tx,
+          shopId,
+          allUpserts,
+          new Map(valid.map((item) => [item.offer.productId, item.offerPrice]))
+        );
 
         for (let i = 0; i < stalePairs.length; i += LOCATION_DELETE_CHUNK_SIZE) {
           const slice = stalePairs.slice(i, i + LOCATION_DELETE_CHUNK_SIZE);

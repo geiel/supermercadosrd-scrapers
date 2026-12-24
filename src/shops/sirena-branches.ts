@@ -8,8 +8,9 @@ import type { FetchWithRetryConfig, ScrapeLocationAvailability } from "../types.
 // 2026-12-23, 137 of 150 offers it had as unavailable were available in
 // another branch. The checkout simulation answers for any seller.
 //
-// Prices are the same in every branch (0 differences in 534 products), so only
-// the availability is read. The units are left out too: VTEX caps them at 50.
+// The same answer brings each branch's price. On 2026-12-23 it was the same in
+// every branch (0 differences in 534 products); it is kept to see if that ever
+// changes. The units are left out: VTEX caps them at 50.
 const SIRENA_SIMULATION_URL =
   "https://www.sirena.do/api/checkout/pub/orderForms/simulation?sc=1";
 
@@ -22,9 +23,37 @@ const simulationSchema = z.object({
       id: z.union([z.string(), z.number()]),
       seller: z.string(),
       availability: z.string().nullish(),
+      // In cents. price and listPrice are per pound for what is sold by weight.
+      // An odd one is no price; the availability still counts.
+      price: z.number().nullish().catch(null),
+      listPrice: z.number().nullish().catch(null),
+      sellingPrice: z.number().nullish().catch(null),
+      unitMultiplier: z.number().nullish().catch(null),
     })
   ),
 });
+
+type SimulationItem = z.infer<typeof simulationSchema>["items"][number];
+
+/**
+ * The branch's prices as the catalog gives them. sellingPrice has the
+ * promotions that price leaves out, but it is for the whole minimum purchase
+ * (1.3 lb). A weighed product out of stock comes without a price: unknown.
+ */
+function branchPrices(item: SimulationItem) {
+  const { price, listPrice, sellingPrice } = item;
+  const multiplier = item.unitMultiplier || 1;
+  if (!price || !sellingPrice) {
+    return { currentPrice: null, regularPrice: null };
+  }
+  // Within the rounding of that total there is no promotion: price is exact.
+  const current =
+    Math.abs(sellingPrice - price * multiplier) <= 1 ? price : sellingPrice / multiplier;
+  return {
+    currentPrice: (current / 100).toFixed(2),
+    regularPrice: ((listPrice || current) / 100).toFixed(2),
+  };
+}
 
 export type SirenaBranchLookup =
   | {
@@ -52,17 +81,18 @@ export function parseSirenaBranches(
   }
 
   const answers = new Map(
-    parsed.data.items.map((item) => [`${item.id}:${item.seller}`, item.availability])
+    parsed.data.items.map((item) => [`${item.id}:${item.seller}`, item])
   );
   const branches = new Map<string, ScrapeLocationAvailability[]>();
   const unanswered = new Map<string, string[]>();
   for (const skuId of skuIds) {
     const unclear: string[] = [];
     const locations = sellers.flatMap((seller) => {
-      const answer = answers.get(`${skuId}:${seller}`);
+      const item = answers.get(`${skuId}:${seller}`);
+      const answer = item?.availability;
       // Any other status, or no item (VTEX leaves out an unknown seller), is
       // not «out of stock».
-      if (answer !== "available" && answer !== "withoutStock") {
+      if (!item || (answer !== "available" && answer !== "withoutStock")) {
         unclear.push(`${seller}=${answer ?? "missing"}`);
         return [];
       }
@@ -71,8 +101,7 @@ export function parseSirenaBranches(
           externalId: seller,
           available: answer === "available",
           stock: null,
-          currentPrice: null,
-          regularPrice: null,
+          ...branchPrices(item),
         },
       ];
     });
