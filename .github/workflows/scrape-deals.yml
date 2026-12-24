@@ -61,6 +61,7 @@ jobs:
           PRICESMART_DISCOVERY_API_URL: ${{ secrets.PRICESMART_DISCOVERY_API_URL }}
           CARREFOUR_TYPESENSE_API_KEY: ${{ secrets.CARREFOUR_TYPESENSE_API_KEY }}
           CARREFOUR_PLAZA_DUARTE_COLLECTION_ID: ${{ secrets.CARREFOUR_PLAZA_DUARTE_COLLECTION_ID }}
+          CARREFOUR_BRANCH_COLLECTION_IDS: ${{ secrets.CARREFOUR_BRANCH_COLLECTION_IDS }}
         run: |
           pnpm scrape:deals \
             --delay-min 600 \

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  branchPricesToRecord,
   buildOfferLocationValues,
   classifyScrapeWrite,
   diffOfferLocations,
@@ -383,6 +384,9 @@ test("resolveEffectiveOutOfStockOnline: active branches decide online availabili
   assert.equal(resolveEffectiveOutOfStockOnline(activeHasStock, ids, true, 2), true);
   assert.equal(resolveEffectiveOutOfStockOnline(activeHasStock, ids, undefined, 3), undefined);
 
+  // Carrefour's offer is Plaza Duarte's: the other stores decide nothing.
+  assert.equal(resolveEffectiveOutOfStockOnline(onlyClosedHasStock, ids, undefined, 10), undefined);
+
   // Empty branch list falls back to store's outOfStockOnline flag.
   assert.equal(resolveEffectiveOutOfStockOnline(new Map(), ids, false), false);
   assert.equal(resolveEffectiveOutOfStockOnline(new Map(), ids, true), true);
@@ -491,10 +495,47 @@ test("diffOfferLocations: detects unchanged, updated, added, and removed branch 
     changed: true,
     staleLocationIds: [10, 11],
   });
+  // A branch's price is shown nowhere: storing it refreshes no page.
+  const withoutPrices = identicalExisting.map((row) => ({ ...row, currentPrice: null }));
+  assert.equal(diffOfferLocations(withoutPrices, values).changed, false);
+
   assert.deepEqual(diffOfferLocations([], []), {
     changed: false,
     staleLocationIds: [],
   });
+});
+
+test("branchPricesToRecord: only a branch that parts from the offer's price, and its return", () => {
+  const observedAt = new Date("2026-12-24T12:00:00Z");
+  const value = (locationId: number, currentPrice: string | null) => ({
+    productId: 1, shopId: 6, locationId, available: true, stock: "5",
+    currentPrice, regularPrice: null, observedAt,
+  });
+  const recorded = (
+    values: ReturnType<typeof value>[],
+    offerPrice: string,
+    last: Array<[number, string, string]> = []
+  ) =>
+    branchPricesToRecord(
+      values,
+      new Map([[1, offerPrice]]),
+      last.map(([locationId, currentPrice, offer]) => ({
+        productId: 1, locationId, currentPrice, offerPrice: offer,
+      }))
+    ).map((row) => [row.locationId, row.currentPrice, row.offerPrice]);
+
+  // The same price everywhere writes nothing; one that differs does.
+  assert.deepEqual(recorded([value(10, "100.00"), value(11, "100")], "100"), []);
+  assert.deepEqual(recorded([value(10, "100"), value(11, "88")], "100"), [[11, "88", "100"]]);
+  // Known already: nothing. Either price moves: a row.
+  assert.deepEqual(recorded([value(11, "88.00")], "100.0", [[11, "88", "100"]]), []);
+  assert.deepEqual(recorded([value(11, "90")], "100", [[11, "88", "100"]]), [[11, "90", "100"]]);
+  assert.deepEqual(recorded([value(11, "88")], "95", [[11, "88", "100"]]), [[11, "88", "95"]]);
+  // It meets the offer's price: said once.
+  assert.deepEqual(recorded([value(11, "100")], "100", [[11, "88", "100"]]), [[11, "100", "100"]]);
+  assert.deepEqual(recorded([value(11, "105")], "105", [[11, "100", "100"]]), []);
+  // No price given: unknown.
+  assert.deepEqual(recorded([value(11, null)], "100", [[11, "88", "100"]]), []);
 });
 
 test("partitionUniqueBatchEntries: separates duplicate (shopId, productId) keys", () => {

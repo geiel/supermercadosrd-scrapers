@@ -99,6 +99,7 @@ export function stableJsonStringify(value: unknown): string {
 }
 
 const SHOPS_WITH_ONLINE_WAREHOUSE = new Set([2, 3]);
+const CARREFOUR_SHOP_ID = 10;
 
 /**
  * With branches, out of stock online is decided by the active ones only:
@@ -106,7 +107,8 @@ const SHOPS_WITH_ONLINE_WAREHOUSE = new Set([2, 3]);
  * A store listing only closed branches has it nowhere one can buy.
  *
  * Nacional and Jumbo sell online from their own warehouse, so their branches
- * say nothing about it: the flag their site gives stands.
+ * say nothing about it: the flag their site gives stands. Carrefour's offer is
+ * Plaza Duarte's alone, so the other stores say nothing about it either.
  */
 export function resolveEffectiveOutOfStockOnline(
   byCode: Map<string, ScrapeLocationAvailability>,
@@ -114,7 +116,12 @@ export function resolveEffectiveOutOfStockOnline(
   fallbackOutOfStockOnline: boolean | null | undefined,
   shopId?: number
 ): boolean | null | undefined {
-  if (!ids || byCode.size === 0 || (shopId !== undefined && SHOPS_WITH_ONLINE_WAREHOUSE.has(shopId))) {
+  if (
+    !ids ||
+    byCode.size === 0 ||
+    shopId === CARREFOUR_SHOP_ID ||
+    (shopId !== undefined && SHOPS_WITH_ONLINE_WAREHOUSE.has(shopId))
+  ) {
     return fallbackOutOfStockOnline;
   }
 
@@ -159,6 +166,11 @@ function stockLevel(stock: string | number | null) {
   return units <= 0 ? "none" : units <= 3 ? "few" : "some";
 }
 
+/**
+ * Whether the page must be refreshed. A branch's price is stored but shown
+ * nowhere (2026-12-24), so it does not count: the first one of Sirena's 13,500
+ * offers would refresh them all. Count it here if a page ever shows it.
+ */
 export function diffOfferLocations(
   existing: readonly ExistingOfferLocationRow[],
   values: readonly OfferLocationValue[]
@@ -176,13 +188,45 @@ export function diffOfferLocations(
       return (
         !row ||
         row.available !== value.available ||
-        stockLevel(row.stock) !== stockLevel(value.stock) ||
-        !sameNumber(row.currentPrice, value.currentPrice) ||
-        !sameNumber(row.regularPrice, value.regularPrice)
+        stockLevel(row.stock) !== stockLevel(value.stock)
       );
     });
 
   return { changed, staleLocationIds };
+}
+
+export type BranchPriceRecord = {
+  productId: number;
+  locationId: number;
+  currentPrice: string;
+  offerPrice: string;
+};
+
+/**
+ * The branch prices to add to the history: only what differs from the offer's
+ * price, when that is news, and the return to it. Most chains charge the same
+ * everywhere, and the offer's own history already tells that price.
+ */
+export function branchPricesToRecord(
+  values: readonly OfferLocationValue[],
+  offerPrices: ReadonlyMap<number, string>,
+  last: readonly BranchPriceRecord[]
+) {
+  const lastByBranch = new Map(
+    last.map((row) => [`${row.productId}:${row.locationId}`, row])
+  );
+  return values.flatMap(({ available: _available, stock: _stock, ...value }) => {
+    const offerPrice = offerPrices.get(value.productId);
+    // A price the store did not give is unknown, not a change.
+    if (value.currentPrice === null || offerPrice === undefined) return [];
+    const before = lastByBranch.get(`${value.productId}:${value.locationId}`);
+    const isNews = sameNumber(value.currentPrice, offerPrice)
+      ? before !== undefined && !sameNumber(before.currentPrice, before.offerPrice)
+      : !before ||
+        !sameNumber(before.currentPrice, value.currentPrice) ||
+        !sameNumber(before.offerPrice, offerPrice);
+    return isNews ? [{ ...value, currentPrice: value.currentPrice, offerPrice }] : [];
+  });
 }
 
 export function purchaseTermsPatch(

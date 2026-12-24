@@ -12,11 +12,14 @@ const {
 const sellers = ["gruporamosmc01", "gruporamosmc24"];
 
 function item(id: string, seller: string, availability: string) {
-  return { id, seller, availability, quantity: 1, sellingPrice: 16900 };
+  return {
+    id, seller, availability, quantity: 1,
+    price: 16900, listPrice: 19900, sellingPrice: 16900, unitMultiplier: 1,
+  };
 }
 
 function branch(externalId: string, available: boolean) {
-  return { externalId, available, stock: null, currentPrice: null, regularPrice: null };
+  return { externalId, available, stock: null, currentPrice: "169.00", regularPrice: "199.00" };
 }
 
 test("Sirena: every branch's answer, and out in Churchill is not out in the others", () => {
@@ -35,6 +38,38 @@ test("Sirena: every branch's answer, and out in Churchill is not out in the othe
     branch("gruporamosmc01", false),
     branch("gruporamosmc24", true),
   ]);
+});
+
+test("Sirena: each branch's price, as the catalog gives it", () => {
+  // Real answers of 2026-12-24, in cents, and the catalog's [Price, ListPrice].
+  const cases = [
+    // On sale through its price list, and through a promotion price leaves out.
+    [{ price: 33500, listPrice: 43900, sellingPrice: 33500, unitMultiplier: 1 }, ["335.00", "439.00"]],
+    [{ price: 210000, listPrice: 210000, sellingPrice: 168000, unitMultiplier: 1 }, ["1680.00", "2100.00"]],
+    // By weight, sellingPrice is the minimum purchase's: 15 lb, 1.3 lb.
+    [{ price: 8900, listPrice: 12500, sellingPrice: 133500, unitMultiplier: 15 }, ["89.00", "125.00"]],
+    [{ price: 29000, listPrice: 29000, sellingPrice: 37700, unitMultiplier: 1.3 }, ["290.00", "290.00"]],
+    // By weight and out of stock there is no price: unknown, not zero.
+    [{ price: null, listPrice: 12500, sellingPrice: null, unitMultiplier: 15 }, [null, null]],
+    // An unreadable price does not lose the availability.
+    [{ price: "x", listPrice: 12500, sellingPrice: 12500, unitMultiplier: 1 }, [null, null]],
+  ] as const;
+  for (const [prices, expected] of cases) {
+    const parsed = parseSirenaBranches(
+      {
+        items: [
+          { ...item("1", sellers[0], "available"), ...prices },
+          item("1", sellers[1], "withoutStock"),
+        ],
+      },
+      ["1"],
+      sellers
+    );
+    const [first, second] = parsed!.branches.get("1")!;
+    assert.deepEqual([first.currentPrice, first.regularPrice], expected);
+    // Its own price, whatever the other branch charges.
+    assert.equal(second.currentPrice, "169.00");
+  }
 });
 
 test("Sirena: a product without a clear answer from every branch is left out", () => {

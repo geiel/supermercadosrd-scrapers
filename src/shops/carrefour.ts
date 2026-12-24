@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { fetchWithRetry, getCarrefourHeaders } from "../http-client.js";
-import { error, notFound, ok } from "../result.js";
+import { error, notFound, ok, withStock } from "../result.js";
 import {
   buildPurchaseTerms,
   normalizePurchaseUnit,
@@ -8,6 +8,7 @@ import {
 import { parseProductUnit } from "../unit-utils.js";
 import type {
   FetchWithRetryConfig,
+  ScrapeLocationAvailability,
   ScrapePriceInput,
   ScrapePriceResult,
 } from "../types.js";
@@ -17,6 +18,19 @@ const CARREFOUR_TYPESENSE_BASE_URL = "https://typesense.quickkart.app";
 const CARREFOUR_DEFAULT_PLAZA_DUARTE_COLLECTION_ID =
   process.env.CARREFOUR_PLAZA_DUARTE_COLLECTION_ID?.trim() ?? "";
 const CARREFOUR_PLAZA_DUARTE_LOCATION_ID = "plaza_duarte";
+
+/**
+ * The other stores' collections, «market=<id>,city_correa=<id>», by their code
+ * in shop_locations. Each store has its own catalog and prices (~80 % of the
+ * shared products differ, 2026-12-24). Without this setting only Plaza Duarte
+ * is read and no branch is stored.
+ */
+export function parseCarrefourBranchCollections(value: string | undefined) {
+  return (value ?? "").split(",").flatMap((entry) => {
+    const [externalId, collection] = entry.split("=").map((part) => part.trim());
+    return externalId && collection ? [{ externalId, collection }] : [];
+  });
+}
 
 const carrefourProductSchema = z
   .object({
@@ -176,6 +190,51 @@ async function fetchCarrefourProductBySku(
   return parsed.data.hits[0]?.document ?? null;
 }
 
+const carrefourMultiSearchSchema = z.object({ results: z.array(z.unknown()) });
+// A store that failed answers {code, error}, without hits.
+const carrefourStoreAnswerSchema = z.object({
+  hits: z.array(z.object({ document: carrefourProductSchema })),
+});
+
+/**
+ * The product at every store, in one request. null = the store does not list
+ * it, undefined = no usable answer for that store.
+ */
+async function fetchCarrefourProductAtStores(
+  sku: string,
+  collections: string[],
+  requestConfig?: FetchWithRetryConfig
+): Promise<Array<CarrefourProduct | null | undefined>> {
+  const response = await fetchWithRetry(
+    `${CARREFOUR_TYPESENSE_BASE_URL}/multi_search`,
+    {
+      method: "POST",
+      headers: { ...getCarrefourHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({
+        searches: collections.map((collection) => ({
+          collection,
+          q: "*",
+          query_by: "itemName",
+          filter_by: `internalCode:=${sku}`,
+          per_page: 1,
+          highlight_fields: "none",
+        })),
+      }),
+    },
+    requestConfig
+  );
+  const parsed = carrefourMultiSearchSchema.safeParse(
+    response?.ok ? await response.json().catch(() => null) : null
+  );
+
+  return collections.map((_, index) => {
+    const answer = carrefourStoreAnswerSchema.safeParse(
+      parsed.success ? parsed.data.results[index] : null
+    );
+    return answer.success ? (answer.data.hits[0]?.document ?? null) : undefined;
+  });
+}
+
 function getCurrentPrice(product: CarrefourProduct) {
   const salePrice = normalizePrice(product.salePrice);
   const offerPrice = getPositivePrice(product.offerPrice);
@@ -205,6 +264,20 @@ function isAvailable(product: CarrefourProduct) {
   );
 }
 
+function toBranchAvailability(
+  externalId: string,
+  product: CarrefourProduct | null
+): ScrapeLocationAvailability {
+  const currentPrice = product && isAvailable(product) ? getCurrentPrice(product) : null;
+  return {
+    externalId,
+    available: currentPrice !== null,
+    stock: null,
+    currentPrice,
+    regularPrice: product && currentPrice ? getRegularPrice(product, currentPrice) : null,
+  };
+}
+
 export async function scrapeCarrefourPrice(
   input: ScrapePriceInput,
   requestConfig?: FetchWithRetryConfig
@@ -220,13 +293,31 @@ export async function scrapeCarrefourPrice(
     return error(shopId, "missing_collection_id", false, false);
   }
 
-  const product = await fetchCarrefourProductBySku(
-    {
+  const branches =
+    collectionId === CARREFOUR_DEFAULT_PLAZA_DUARTE_COLLECTION_ID
+      ? parseCarrefourBranchCollections(process.env.CARREFOUR_BRANCH_COLLECTION_IDS)
+      : [];
+  let product: CarrefourProduct | null | undefined;
+  let locations: ScrapeLocationAvailability[] | undefined;
+  if (branches.length > 0) {
+    const stores = [
+      { externalId: CARREFOUR_PLAZA_DUARTE_LOCATION_ID, collection: collectionId },
+      ...branches,
+    ];
+    const found = await fetchCarrefourProductAtStores(
       sku,
-      collectionId,
-    },
-    requestConfig
-  );
+      stores.map((store) => store.collection),
+      requestConfig
+    );
+    product = found[0];
+    // A store without an answer is unknown: the stored branches stay.
+    const answered = found.flatMap((item, index) =>
+      item === undefined ? [] : [toBranchAvailability(stores[index].externalId, item)]
+    );
+    locations = answered.length === stores.length ? answered : undefined;
+  } else {
+    product = await fetchCarrefourProductBySku({ sku, collectionId }, requestConfig);
+  }
 
   if (product === undefined) {
     return error(shopId, "request_failed", true, false);
@@ -248,15 +339,18 @@ export async function scrapeCarrefourPrice(
   const canonicalSku = normalizeString(product.internalCode) || sku;
   const purchaseTerms = extractCarrefourPurchaseTerms(product, input);
 
-  return ok(
-    shopId,
-    currentPrice,
-    getRegularPrice(product, currentPrice),
-    collectionId === CARREFOUR_DEFAULT_PLAZA_DUARTE_COLLECTION_ID
-      ? CARREFOUR_PLAZA_DUARTE_LOCATION_ID
-      : collectionId,
-    buildCarrefourCanonicalUrl(canonicalSku),
-    undefined,
-    purchaseTerms
+  return withStock(
+    ok(
+      shopId,
+      currentPrice,
+      getRegularPrice(product, currentPrice),
+      collectionId === CARREFOUR_DEFAULT_PLAZA_DUARTE_COLLECTION_ID
+        ? CARREFOUR_PLAZA_DUARTE_LOCATION_ID
+        : collectionId,
+      buildCarrefourCanonicalUrl(canonicalSku),
+      undefined,
+      purchaseTerms
+    ),
+    { locations }
   );
 }
