@@ -379,6 +379,10 @@ test("resolveEffectiveOutOfStockOnline: active branches decide online availabili
     false
   );
 
+  // Nacional and Jumbo sell online from their own warehouse: their flag stands.
+  assert.equal(resolveEffectiveOutOfStockOnline(activeHasStock, ids, true, 2), true);
+  assert.equal(resolveEffectiveOutOfStockOnline(activeHasStock, ids, undefined, 3), undefined);
+
   // Empty branch list falls back to store's outOfStockOnline flag.
   assert.equal(resolveEffectiveOutOfStockOnline(new Map(), ids, false), false);
   assert.equal(resolveEffectiveOutOfStockOnline(new Map(), ids, true), true);
@@ -459,7 +463,7 @@ test("diffOfferLocations: detects unchanged, updated, added, and removed branch 
     {
       locationId: 10,
       available: true,
-      stock: "4",
+      stock: "3",
       currentPrice: "100",
       regularPrice: null,
     },
@@ -475,6 +479,12 @@ test("diffOfferLocations: detects unchanged, updated, added, and removed branch 
     changed: true,
     staleLocationIds: [],
   });
+
+  // The page never shows the count: 40 or 5 units read the same.
+  const sameLevel = identicalExisting.map((row) =>
+    row.locationId === 10 ? { ...row, stock: "40" } : row
+  );
+  assert.equal(diffOfferLocations(sameLevel, values).changed, false);
 
   // Clearing all branches deletes all existing rows; already-empty is a no-op.
   assert.deepEqual(diffOfferLocations(identicalExisting, []), {

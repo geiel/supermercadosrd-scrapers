@@ -106,6 +106,15 @@ scrapers.
 - Jumbo and Merca Jumbo: GraphQL `products(filter: { sku: { in: [...] } })`
   with the fields of the single lookup. Jumbo's SKU candidates (the `998`
   prefix) are tried in the same order.
+- Nacional's and Jumbo's branches (`src/shops/ccn-branches.ts`): after the
+  prices, `SourceItems` answers for the codes that are active in
+  `shop_locations` (7 and 4), 100 products per request, ~260 requests a round.
+  The stores take the sales off overnight, so they are read twice a day: in the
+  first run after 5:00 and after 13:00. They never change "agotado online",
+  which is the online warehouse's. A branch that does not list a product is
+  unknown, not out of stock. A branch that closes must be set `active = false`
+  (one that lists nothing in a whole round fails the run and keeps what was
+  stored).
 
 Both Magento lookups, single and batched, ask for `peso_variable` directly.
 Through `custom_attributesV2` Magento answered "Internal server error" for

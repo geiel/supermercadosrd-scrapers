@@ -4,7 +4,7 @@ import test from "node:test";
 const {
   fetchSirenaBranches,
   parseSirenaBranches,
-  selectSirenaBranchRows,
+  selectBranchRows,
   sirenaProductsPerSimulation,
   SIRENA_MAX_SIMULATION_ITEMS,
 } = await import("./sirena-branches.js");
@@ -92,7 +92,7 @@ test("Sirena: branches never read go first, then the oldest; recent and hidden o
     [3, now - 2 * hour],
   ]);
   const pick = (maxRows: number) =>
-    [...selectSirenaBranchRows(rows, readAt, { now, minAgeHours: 10, maxRows })].map(
+    [...selectBranchRows(rows, readAt, { now, minAgeHours: 10, maxRows })].map(
       (row) => row.productId
     );
   assert.deepEqual(pick(10), [4, 2, 1]);
