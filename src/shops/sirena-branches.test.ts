@@ -20,7 +20,7 @@ function branch(externalId: string, available: boolean) {
 }
 
 test("Sirena: every branch's answer, and out in Churchill is not out in the others", () => {
-  const branches = parseSirenaBranches(
+  const parsed = parseSirenaBranches(
     {
       items: [
         // VTEX may answer in another order.
@@ -31,14 +31,14 @@ test("Sirena: every branch's answer, and out in Churchill is not out in the othe
     ["12749"],
     sellers
   );
-  assert.deepEqual(branches?.get("12749"), [
+  assert.deepEqual(parsed?.branches.get("12749"), [
     branch("gruporamosmc01", false),
     branch("gruporamosmc24", true),
   ]);
 });
 
 test("Sirena: a product without a clear answer from every branch is left out", () => {
-  const branches = parseSirenaBranches(
+  const parsed = parseSirenaBranches(
     {
       items: [
         // One branch did not answer.
@@ -53,7 +53,9 @@ test("Sirena: a product without a clear answer from every branch is left out", (
     ["1", "2", "3"],
     sellers
   );
-  assert.deepEqual([...branches!.keys()], ["3"]);
+  assert.deepEqual([...parsed!.branches.keys()], ["3"]);
+  assert.deepEqual(parsed!.unanswered.get("1"), ["gruporamosmc24=missing"]);
+  assert.deepEqual(parsed!.unanswered.get("2"), ["gruporamosmc24=cannotBeDelivered"]);
   assert.equal(parseSirenaBranches({ error: "x" }, ["1"], sellers), null);
 });
 
@@ -69,7 +71,7 @@ test("Sirena: one request asks every branch for each product, within VTEX's limi
       items: [item("1", sellers[0], "available"), item("1", sellers[1], "withoutStock")],
     });
   });
-  const lookup = await fetchSirenaBranches(["1"], sellers, { maxRetries: 1 });
+  const lookup = await fetchSirenaBranches(["1", "1"], sellers, { maxRetries: 1 });
   assert.deepEqual(body!.items, [
     { id: "1", quantity: 1, seller: "gruporamosmc01" },
     { id: "1", quantity: 1, seller: "gruporamosmc24" },

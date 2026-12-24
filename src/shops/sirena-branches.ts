@@ -31,6 +31,8 @@ export type SirenaBranchLookup =
       ok: true;
       /** By SKU; a SKU without a clear answer from every branch is left out. */
       branches: Map<string, ScrapeLocationAvailability[]>;
+      /** The left-out SKUs, with «branch=status» for each unclear answer. */
+      unanswered: Map<string, string[]>;
     }
   | { ok: false; reason: string };
 
@@ -43,7 +45,7 @@ export function parseSirenaBranches(
   payload: unknown,
   skuIds: readonly string[],
   sellers: readonly string[]
-): Map<string, ScrapeLocationAvailability[]> | null {
+): Pick<Extract<SirenaBranchLookup, { ok: true }>, "branches" | "unanswered"> | null {
   const parsed = simulationSchema.safeParse(payload);
   if (!parsed.success) {
     return null;
@@ -53,29 +55,35 @@ export function parseSirenaBranches(
     parsed.data.items.map((item) => [`${item.id}:${item.seller}`, item.availability])
   );
   const branches = new Map<string, ScrapeLocationAvailability[]>();
+  const unanswered = new Map<string, string[]>();
   for (const skuId of skuIds) {
+    const unclear: string[] = [];
     const locations = sellers.flatMap((seller) => {
       const answer = answers.get(`${skuId}:${seller}`);
       // Any other status, or no item (VTEX leaves out an unknown seller), is
       // not «out of stock».
-      return answer === "available" || answer === "withoutStock"
-        ? [
-            {
-              externalId: seller,
-              available: answer === "available",
-              stock: null,
-              currentPrice: null,
-              regularPrice: null,
-            },
-          ]
-        : [];
+      if (answer !== "available" && answer !== "withoutStock") {
+        unclear.push(`${seller}=${answer ?? "missing"}`);
+        return [];
+      }
+      return [
+        {
+          externalId: seller,
+          available: answer === "available",
+          stock: null,
+          currentPrice: null,
+          regularPrice: null,
+        },
+      ];
     });
-    if (locations.length === sellers.length) {
+    if (unclear.length === 0) {
       branches.set(skuId, locations);
+    } else {
+      unanswered.set(skuId, unclear);
     }
   }
 
-  return branches;
+  return { branches, unanswered };
 }
 
 export async function fetchSirenaBranches(
@@ -89,7 +97,9 @@ export async function fetchSirenaBranches(
       method: "POST",
       headers: { ...getSirenaHeaders(), "Content-Type": "application/json" },
       body: JSON.stringify({
-        items: skuIds.flatMap((id) =>
+        // Two offers can share a SKU; asked twice, a branch with one unit
+        // would answer that the second is out of stock.
+        items: [...new Set(skuIds)].flatMap((id) =>
           sellers.map((seller) => ({ id, quantity: 1, seller }))
         ),
         country: "DOM",
@@ -106,12 +116,12 @@ export async function fetchSirenaBranches(
     return { ok: false, reason: `http_${response.status}` };
   }
 
-  const branches = parseSirenaBranches(
+  const parsed = parseSirenaBranches(
     await response.json().catch(() => null),
     skuIds,
     sellers
   );
-  return branches ? { ok: true, branches } : { ok: false, reason: "invalid_payload" };
+  return parsed ? { ok: true, ...parsed } : { ok: false, reason: "invalid_payload" };
 }
 
 /**

@@ -95,8 +95,12 @@ const HIDDEN_RECHECK_HOURS = 24;
 // ~300 requests per run.
 const SIRENA_BRANCH_MIN_AGE_HOURS = 10;
 const SIRENA_BRANCH_ROWS_PER_RUN = 2400;
-// Three rounds missed: the branches shown are too old and the run fails.
+// Three rounds missed: the branches shown are too old.
 const SIRENA_BRANCH_MAX_AGE_HOURS = 36;
+// Some offers without an answer are asked again every run; the run fails when
+// this share of the asked ones has none, or this many are too old.
+const SIRENA_BRANCH_MAX_UNANSWERED_SHARE = 0.05;
+const SIRENA_BRANCH_MAX_STALE = 200;
 
 function parseArgs(argv: string[]) {
   const args = new Map<string, string>();
@@ -465,6 +469,7 @@ type ShopReport = {
   // Sirena: requests that asked every branch, and the offers they answered.
   branchRequests: number;
   branchRows: number;
+  branchUnanswered: number;
   hiddenUnchanged: number;
   // Batches the store counted products for but listed none of.
   emptyBatches: number;
@@ -575,6 +580,7 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
       stockRequests: 0,
       branchRequests: 0,
       branchRows: 0,
+      branchUnanswered: 0,
       hiddenUnchanged: 0,
       emptyBatches: 0,
       priceChanges: 0,
@@ -636,7 +642,7 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
       // The catalog's «agotado online» is one branch's. An offer whose branches
       // were read keeps the flag they gave it.
       const result =
-        priced.status === "ok" && sirenaBranches?.readAt.has(row.productId)
+        priced.status === "ok" && branchRowsDue && sirenaBranches?.readAt.has(row.productId)
           ? { ...priced, outOfStockOnline: undefined }
           : priced;
       record(row, result, source);
@@ -905,8 +911,12 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
     if (sirenaBranches && branchQueue.length > 0) {
       const { sellers } = sirenaBranches;
       const perRequest = sirenaProductsPerSimulation(sellers.length);
+      const groups: Array<{ group: typeof branchQueue; split: boolean }> = [];
       for (let index = 0; index < branchQueue.length; index += perRequest) {
-        const group = branchQueue.slice(index, index + perRequest);
+        groups.push({ group: branchQueue.slice(index, index + perRequest), split: false });
+      }
+      while (groups.length > 0) {
+        const { group, split } = groups.shift()!;
         if (halted()) {
           report.failures.push("skipped_branches");
           break;
@@ -914,24 +924,49 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
 
         await paceRequest();
         report.branchRequests += 1;
+        if (split) {
+          splitRequests += 1;
+        }
         const lookup = await fetchSirenaBranches(
           group.map((item) => item.skuId),
           sellers,
           options.requestConfig
         );
-        recordRequest(lookup.ok ? null : lookup.reason);
+        // No product answered by every branch: a branch is probably gone, and
+        // three such answers in a row stop asking.
+        const reason = !lookup.ok
+          ? lookup.reason
+          : lookup.branches.size === 0
+            ? "no_product_answered"
+            : null;
+        recordRequest(reason, !split);
         if (!lookup.ok) {
           console.error(
-            `[ERROR] ${shopName} branches of ${group.length} rows failed reason=${lookup.reason}`
+            `[ERROR] ${shopName} branches of ${group.length} rows failed${split ? " (split)" : ""} reason=${lookup.reason}`
           );
-          report.failures.push(`branches:${lookup.reason}`);
+          if (BACKOFF_REASONS.has(lookup.reason)) {
+            report.failures.push(`branches:${lookup.reason}`);
+          } else if (group.length > 1 && splitRequests + 2 <= options.maxSplitRequests) {
+            // As with prices: a passing error is asked again, and a product
+            // that breaks the request ends up alone.
+            const half = Math.ceil(group.length / 2);
+            groups.push(
+              { group: group.slice(0, half), split: true },
+              { group: group.slice(half), split: true }
+            );
+          } else {
+            report.branchUnanswered += group.length;
+          }
           continue;
         }
 
         const items = group.flatMap(({ row, skuId, result }) => {
           const locations = lookup.branches.get(skuId);
           if (!locations) {
-            report.rowFailures.push(`${row.productId}:branches_unanswered`);
+            report.branchUnanswered += 1;
+            console.warn(
+              `[BRANCHES] ${shopName} productId=${row.productId} sku=${skuId} unanswered: ${lookup.unanswered.get(skuId)?.slice(0, 3).join(", ")}`
+            );
             return [];
           }
           return [{ offer: row, result: { ...result, outOfStockOnline: undefined, locations } }];
@@ -959,6 +994,13 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
           await mapWithConcurrency([...changedProductIds], options.concurrency, revalidateProduct);
         });
       }
+    }
+
+    if (
+      report.branchUnanswered >
+      Math.max(options.maxSplitRequests, branchQueue.length * SIRENA_BRANCH_MAX_UNANSWERED_SHARE)
+    ) {
+      report.failures.push(`branches_unanswered_${report.branchUnanswered}`);
     }
 
     // The lookup limit alone does not say why the batches found so little.
@@ -1085,14 +1127,14 @@ async function main() {
         .sort((a, b) => b[1] - a[1])
         .map(([outcome, count]) => `${outcome} ${count}`)
         .join(", ");
-      return `- ${SHOP_NAMES[report.shopId]} (${report.minutes.toFixed(1)} min): ${report.rows} rows, ${report.batchRequests} batch requests (${report.batchFound} found${report.emptyBatches ? `, ${report.emptyBatches} listed nothing` : ""}), ${report.lookups} single lookups, ${report.stockRequests} stock checks, ${report.shopId === 1 ? `${report.branchRequests} branch requests (${report.branchRows} offers), ` : ""}${report.hiddenUnchanged} still hidden, ${report.priceChanges} price changes; ${outcomes}`;
+      return `- ${SHOP_NAMES[report.shopId]} (${report.minutes.toFixed(1)} min): ${report.rows} rows, ${report.batchRequests} batch requests (${report.batchFound} found${report.emptyBatches ? `, ${report.emptyBatches} listed nothing` : ""}), ${report.lookups} single lookups, ${report.stockRequests} stock checks, ${report.shopId === 1 ? `${report.branchRequests} branch requests (${report.branchRows} offers, ${report.branchUnanswered} unanswered), ` : ""}${report.hiddenUnchanged} still hidden, ${report.priceChanges} price changes; ${outcomes}`;
     }),
     `- Stopped early: ${stopped.length ? stopped.join(", ") : "no"}`,
     `- Failures: ${failures.length}${failures.length ? ` (${[...new Set(failures)].slice(0, 10).join(", ")})` : ""}`,
     `- Products the store could not price: ${rowFailures.length}${rowFailures.length ? ` (${rowFailures.slice(0, 10).join(", ")})` : ""} (the run fails above ${maxRowFailures})`,
     `- Visible prices older than ${maxAgeHours}h: ${dryRun || partialRun ? "not checked" : staleRows.length} (the run fails above ${maxStaleRows})`,
     ...(staleBranches > 0
-      ? [`- Sirena offers whose branches are older than ${SIRENA_BRANCH_MAX_AGE_HOURS}h: ${staleBranches} (the run fails above ${maxStaleRows})`]
+      ? [`- Sirena offers whose branches are older than ${SIRENA_BRANCH_MAX_AGE_HOURS}h: ${staleBranches} (the run fails above ${SIRENA_BRANCH_MAX_STALE})`]
       : []),
   ];
   console.log(summary.join("\n"));
@@ -1108,7 +1150,7 @@ async function main() {
     failures.length > 0 ||
     rowFailures.length > maxRowFailures ||
     staleRows.length > maxStaleRows ||
-    staleBranches > maxStaleRows
+    staleBranches > SIRENA_BRANCH_MAX_STALE
   ) {
     throw new Error(
       `Batch price sync needs attention: failures=${failures.length} rowFailures=${rowFailures.length} stale=${staleRows.length} staleBranches=${staleBranches}`
