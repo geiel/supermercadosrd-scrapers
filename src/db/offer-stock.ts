@@ -78,6 +78,7 @@ async function resolveLocationIds(
 /** Adds to the history the branch prices that part from their offer's, or meet it again. */
 async function recordBranchPrices(
   tx: Tx,
+  shopId: number,
   values: OfferLocationValue[],
   offerPrices: ReadonlyMap<number, string>
 ) {
@@ -93,7 +94,12 @@ async function recordBranchPrices(
       offerPrice: history.offerPrice,
     })
     .from(history)
-    .where(inArray(history.productId, [...new Set(priced.map((value) => value.productId))]))
+    .where(
+      and(
+        eq(history.shopId, shopId),
+        inArray(history.productId, [...new Set(priced.map((value) => value.productId))])
+      )
+    )
     .orderBy(history.productId, history.locationId, desc(history.id));
 
   const records = branchPricesToRecord(priced, offerPrices, last);
@@ -127,7 +133,7 @@ async function syncOfferLocations(
       )
     );
 
-  const { changed, staleLocationIds } = diffOfferLocations(existing, values);
+  const { changed, staleLocationIds } = diffOfferLocations(existing, values, ids);
 
   if (values.length > 0) {
     await tx
@@ -148,7 +154,7 @@ async function syncOfferLocations(
       });
   }
 
-  await recordBranchPrices(tx, values, new Map([[offer.productId, offerPrice]]));
+  await recordBranchPrices(tx, offer.shopId, values, new Map([[offer.productId, offerPrice]]));
 
   if (staleLocationIds.length > 0) {
     await tx
@@ -380,7 +386,8 @@ export async function applyStockSignalsBatch(
           const existing = existingByProductId.get(item.offer.productId) ?? [];
           const { changed, staleLocationIds } = diffOfferLocations(
             existing,
-            item.values
+            item.values,
+            ids
           );
           if (changed) {
             itemChanged = true;
@@ -432,6 +439,7 @@ export async function applyStockSignalsBatch(
 
         await recordBranchPrices(
           tx,
+          shopId,
           allUpserts,
           new Map(valid.map((item) => [item.offer.productId, item.offerPrice]))
         );

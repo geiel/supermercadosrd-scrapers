@@ -443,7 +443,7 @@ test("diffOfferLocations: detects unchanged, updated, added, and removed branch 
       regularPrice: null,
     },
   ];
-  assert.deepEqual(diffOfferLocations(identicalExisting, values), {
+  assert.deepEqual(diffOfferLocations(identicalExisting, values, ids), {
     changed: false,
     staleLocationIds: [],
   });
@@ -458,7 +458,7 @@ test("diffOfferLocations: detects unchanged, updated, added, and removed branch 
       regularPrice: null,
     },
   ];
-  assert.deepEqual(diffOfferLocations(withStaleBranch, values), {
+  assert.deepEqual(diffOfferLocations(withStaleBranch, values, ids), {
     changed: true,
     staleLocationIds: [12],
   });
@@ -479,7 +479,7 @@ test("diffOfferLocations: detects unchanged, updated, added, and removed branch 
       regularPrice: null,
     },
   ];
-  assert.deepEqual(diffOfferLocations(stockChanged, values), {
+  assert.deepEqual(diffOfferLocations(stockChanged, values, ids), {
     changed: true,
     staleLocationIds: [],
   });
@@ -488,18 +488,23 @@ test("diffOfferLocations: detects unchanged, updated, added, and removed branch 
   const sameLevel = identicalExisting.map((row) =>
     row.locationId === 10 ? { ...row, stock: "40" } : row
   );
-  assert.equal(diffOfferLocations(sameLevel, values).changed, false);
+  assert.equal(diffOfferLocations(sameLevel, values, ids).changed, false);
 
   // Clearing all branches deletes all existing rows; already-empty is a no-op.
-  assert.deepEqual(diffOfferLocations(identicalExisting, []), {
+  assert.deepEqual(diffOfferLocations(identicalExisting, [], ids), {
     changed: true,
     staleLocationIds: [10, 11],
   });
+  // Branches the page leaves out (Carrefour's) refresh nothing.
+  const closed = new Map([...ids].map(([code, branch]) => [code, { ...branch, active: false }]));
+  assert.equal(diffOfferLocations([], values, closed).changed, false);
+  assert.equal(diffOfferLocations([], values, ids).changed, true);
+
   // A branch's price is shown nowhere: storing it refreshes no page.
   const withoutPrices = identicalExisting.map((row) => ({ ...row, currentPrice: null }));
-  assert.equal(diffOfferLocations(withoutPrices, values).changed, false);
+  assert.equal(diffOfferLocations(withoutPrices, values, ids).changed, false);
 
-  assert.deepEqual(diffOfferLocations([], []), {
+  assert.deepEqual(diffOfferLocations([], [], ids), {
     changed: false,
     staleLocationIds: [],
   });

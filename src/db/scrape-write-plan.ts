@@ -170,10 +170,12 @@ function stockLevel(stock: string | number | null) {
  * Whether the page must be refreshed. A branch's price is stored but shown
  * nowhere (2026-12-24), so it does not count: the first one of Sirena's 13,500
  * offers would refresh them all. Count it here if a page ever shows it.
+ * Neither do inactive branches, which the page leaves out.
  */
 export function diffOfferLocations(
   existing: readonly ExistingOfferLocationRow[],
-  values: readonly OfferLocationValue[]
+  values: readonly OfferLocationValue[],
+  branches: ReadonlyMap<string, BranchRef>
 ): { changed: boolean; staleLocationIds: number[] } {
   const before = new Map(existing.map((row) => [row.locationId, row]));
   const keepSet = new Set(values.map((value) => value.locationId));
@@ -181,9 +183,13 @@ export function diffOfferLocations(
     .filter((row) => !keepSet.has(row.locationId))
     .map((row) => row.locationId);
 
+  const inactive = new Set(
+    [...branches.values()].filter((branch) => !branch.active).map((branch) => branch.id)
+  );
   const changed =
-    staleLocationIds.length > 0 ||
+    staleLocationIds.some((locationId) => !inactive.has(locationId)) ||
     values.some((value) => {
+      if (inactive.has(value.locationId)) return false;
       const row = before.get(value.locationId);
       return (
         !row ||

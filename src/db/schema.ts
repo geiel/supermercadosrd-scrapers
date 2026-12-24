@@ -153,8 +153,9 @@ export const productsShopsLocationsPriceHistory = pgTable(
   (table) => [
     index("products_shops_locations_price_history_last_idx").on(
       table.productId,
+      table.shopId,
       table.locationId,
-      table.id
+      table.id.desc()
     ),
   ]
 );
