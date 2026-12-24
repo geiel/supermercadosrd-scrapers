@@ -128,7 +128,7 @@ export async function fetchSirenaBranches(
  * The rows whose branches are read this run: the ones never read first, then
  * the oldest. Hidden rows are left out; one that comes back is read anyway.
  */
-export function selectSirenaBranchRows<
+export function selectBranchRows<
   T extends { productId: number; hidden: boolean | null },
 >(
   rows: readonly T[],

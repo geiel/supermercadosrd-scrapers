@@ -76,7 +76,7 @@ async function resolveLocationIds(
 /**
  * Replaces the offer's branch rows with what the store says now: upserts the
  * listed branches and deletes the ones it no longer lists. Returns whether
- * anything a reader sees changed (availability, stock or a price).
+ * anything a reader sees changed (availability, few or no units, a price).
  */
 async function syncOfferLocations(
   tx: Tx,
@@ -159,7 +159,8 @@ export async function applyStockSignals(
     const outOfStockOnline = resolveEffectiveOutOfStockOnline(
       byCode,
       ids,
-      result.outOfStockOnline
+      result.outOfStockOnline,
+      offer.shopId
     );
 
     // The flag and its branch rows change together or not at all, and only
@@ -256,7 +257,8 @@ export async function applyStockSignalsBatch(
         outOfStockOnline: resolveEffectiveOutOfStockOnline(
           byCode,
           ids,
-          result.outOfStockOnline
+          result.outOfStockOnline,
+          shopId
         ),
         values: buildOfferLocationValues(offer, byCode, ids, observedAt),
       };

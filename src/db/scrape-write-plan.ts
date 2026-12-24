@@ -98,17 +98,23 @@ export function stableJsonStringify(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJsonStringify(v)}`).join(",")}}`;
 }
 
+const SHOPS_WITH_ONLINE_WAREHOUSE = new Set([2, 3]);
+
 /**
  * With branches, out of stock online is decided by the active ones only:
  * a closed branch's stock is no use to anyone (the page leaves it out too).
  * A store listing only closed branches has it nowhere one can buy.
+ *
+ * Nacional and Jumbo sell online from their own warehouse, so their branches
+ * say nothing about it: the flag their site gives stands.
  */
 export function resolveEffectiveOutOfStockOnline(
   byCode: Map<string, ScrapeLocationAvailability>,
   ids: Map<string, BranchRef> | null,
-  fallbackOutOfStockOnline: boolean | null | undefined
+  fallbackOutOfStockOnline: boolean | null | undefined,
+  shopId?: number
 ): boolean | null | undefined {
-  if (!ids || byCode.size === 0) {
+  if (!ids || byCode.size === 0 || (shopId !== undefined && SHOPS_WITH_ONLINE_WAREHOUSE.has(shopId))) {
     return fallbackOutOfStockOnline;
   }
 
@@ -143,6 +149,16 @@ export function buildOfferLocationValues(
   });
 }
 
+/**
+ * What the page says of a branch's units: none, few (3 or fewer) or some. The
+ * count itself is never shown, and overnight it changes in most offers.
+ */
+function stockLevel(stock: string | number | null) {
+  if (stock === null) return "some";
+  const units = Number(stock);
+  return units <= 0 ? "none" : units <= 3 ? "few" : "some";
+}
+
 export function diffOfferLocations(
   existing: readonly ExistingOfferLocationRow[],
   values: readonly OfferLocationValue[]
@@ -160,7 +176,7 @@ export function diffOfferLocations(
       return (
         !row ||
         row.available !== value.available ||
-        !sameNumber(row.stock, value.stock) ||
+        stockLevel(row.stock) !== stockLevel(value.stock) ||
         !sameNumber(row.currentPrice, value.currentPrice) ||
         !sameNumber(row.regularPrice, value.regularPrice)
       );

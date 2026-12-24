@@ -44,8 +44,16 @@ import {
 } from "../shops/ccn-rest-stock.js";
 import { toSirenaVtexPriceResult } from "../shops/sirena.js";
 import {
+  CCN_MAX_BRANCHES_PER_REQUEST,
+  CCN_PRODUCTS_PER_BRANCH_REQUEST,
+  fetchCcnBranches,
+  isCcnBranchShop,
+  selectCcnBranchRows,
+  silentCcnBranches,
+} from "../shops/ccn-branches.js";
+import {
   fetchSirenaBranches,
-  selectSirenaBranchRows,
+  selectBranchRows,
   sirenaProductsPerSimulation,
 } from "../shops/sirena-branches.js";
 import {
@@ -73,7 +81,8 @@ import { mapWithConcurrency, randomDelay } from "../utils.js";
 // the deals job skip these rows.
 //
 // Sirena's branches are read after its prices, a part of the rows per run:
-// each offer about twice a day (see SIRENA_BRANCH_*).
+// each offer about twice a day (see SIRENA_BRANCH_*). Nacional's and Jumbo's
+// are all read in the first run after 5:00 and after 13:00 (ccn-branches.ts).
 
 // Each backend gets one request at a time. Nacional, Merca Jumbo and Jumbo are
 // the same Magento servers, so they share a queue; Sirena has its own.
@@ -96,13 +105,14 @@ const HIDDEN_RECHECK_HOURS = 24;
 const SIRENA_BRANCH_MIN_AGE_HOURS = 10;
 const SIRENA_BRANCH_ROWS_PER_RUN = 2400;
 // Three rounds missed: the branches shown are too old.
-const SIRENA_BRANCH_MAX_AGE_HOURS = 36;
+const BRANCH_MAX_AGE_HOURS = 36;
 // Some offers without an answer are asked again every run; the run fails when
 // this share of the asked ones has none (and at least this many), or too many
 // are too old.
-const SIRENA_BRANCH_MAX_UNANSWERED_SHARE = 0.05;
-const SIRENA_BRANCH_MIN_UNANSWERED_TO_FAIL = 50;
-const SIRENA_BRANCH_MAX_STALE = 200;
+const BRANCH_MAX_UNANSWERED_SHARE = 0.05;
+const BRANCH_MIN_UNANSWERED_TO_FAIL = 50;
+const BRANCH_MAX_STALE = 200;
+const BRANCH_PAGE_REFRESH_MINUTES = 10;
 
 function parseArgs(argv: string[]) {
   const args = new Map<string, string>();
@@ -251,12 +261,18 @@ async function touchHiddenRows(shopId: BatchPriceShopId, rows: ShopPriceRow[]) {
   }
 }
 
+// The stores whose branches are read after the prices. Merca Jumbo's come
+// with them.
+function readsBranches(shopId: BatchPriceShopId) {
+  return shopId === 1 || isCcnBranchShop(shopId);
+}
+
 // The branches to ask, and when each offer's were last read.
-async function loadSirenaBranchState() {
+async function loadBranchState(shopId: BatchPriceShopId) {
   const active = await db
     .select({ externalId: shopLocations.externalId })
     .from(shopLocations)
-    .where(and(eq(shopLocations.shopId, 1), eq(shopLocations.active, true)))
+    .where(and(eq(shopLocations.shopId, shopId), eq(shopLocations.active, true)))
     .orderBy(asc(shopLocations.id));
   const read = await db
     .select({
@@ -264,16 +280,16 @@ async function loadSirenaBranchState() {
       readAt: sql<number>`(extract(epoch from max(${productsShopsLocations.observedAt})) * 1000)::float8`,
     })
     .from(productsShopsLocations)
-    .where(eq(productsShopsLocations.shopId, 1))
+    .where(eq(productsShopsLocations.shopId, shopId))
     .groupBy(productsShopsLocations.productId);
 
   return {
-    sellers: active.map((branch) => branch.externalId),
+    codes: active.map((branch) => branch.externalId),
     readAt: new Map(read.map((row) => [row.productId, row.readAt])),
   };
 }
 
-async function countStaleSirenaBranches() {
+async function countStaleBranches(shopIds: BatchPriceShopId[]) {
   const [row] = await db
     .select({ count: sql<number>`count(distinct ${productsShopsPrices.productId})::int` })
     .from(productsShopsPrices)
@@ -288,12 +304,12 @@ async function countStaleSirenaBranches() {
     .innerJoin(shopLocations, eq(shopLocations.id, productsShopsLocations.locationId))
     .where(
       and(
-        eq(productsShopsPrices.shopId, 1),
+        inArray(productsShopsPrices.shopId, shopIds),
         eq(shopLocations.active, true),
         productIsActive,
         batchPriceRowCondition,
         priceIsVisible,
-        sql`${productsShopsLocations.observedAt} < now() - (${SIRENA_BRANCH_MAX_AGE_HOURS}::float8 * interval '1 hour')`
+        sql`${productsShopsLocations.observedAt} < now() - (${BRANCH_MAX_AGE_HOURS}::float8 * interval '1 hour')`
       )
     );
   return row.count;
@@ -470,7 +486,7 @@ type ShopReport = {
   lookups: number;
   // REST requests that sorted rows GraphQL left out into out of stock or gone.
   stockRequests: number;
-  // Sirena: requests that asked every branch, and the offers they answered.
+  // Sirena, Nacional and Jumbo: requests that asked every branch, and the offers they answered.
   branchRequests: number;
   branchRows: number;
   branchUnanswered: number;
@@ -502,6 +518,22 @@ type RunOptions = {
   // One JSON line per priced row, appended as the run goes.
   reportPath: string | null;
 };
+
+/** Asks for these pages again until the time is up; the rest refresh on their own within 24 h. */
+async function refreshPages(productIds: number[], concurrency: number) {
+  const until = Date.now() + BRANCH_PAGE_REFRESH_MINUTES * 60_000;
+  let left = 0;
+  await mapWithConcurrency(productIds, concurrency, async (productId) => {
+    if (Date.now() < until) {
+      await revalidateProduct(productId);
+    } else {
+      left += 1;
+    }
+  });
+  if (productIds.length > 0) {
+    console.log(`[BRANCHES] pages refreshed: ${productIds.length - left}, left for their daily refresh: ${left}`);
+  }
+}
 
 async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
   const reports: ShopReport[] = [];
@@ -558,6 +590,9 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
   // Writes one chunk while the next request is on its way. A failed write is
   // kept and rethrown at the end instead of crashing the run midway.
   let pendingWrites: Promise<void> = Promise.resolve();
+  // Nacional's and Jumbo's branches change by the thousand in one write. Their
+  // pages are refreshed at the end, so no other store's prices wait for them.
+  const pagesToRefresh = new Set<number>();
   const writeErrors: unknown[] = [];
   const queueWrite = (task: () => Promise<unknown>) => {
     pendingWrites = pendingWrites
@@ -601,13 +636,15 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
     // visible and hidden. Their REST check tells out of stock from gone.
     const leftOut: ShopPriceRow[] = [];
 
-    const sirenaBranches = shopId === 1 ? await loadSirenaBranchState() : null;
-    const branchRowsDue = sirenaBranches?.sellers.length
-      ? selectSirenaBranchRows(rows, sirenaBranches.readAt, {
-          now: Date.now(),
-          minAgeHours: SIRENA_BRANCH_MIN_AGE_HOURS,
-          maxRows: options.maxBranchRows,
-        })
+    const branchState = readsBranches(shopId) ? await loadBranchState(shopId) : null;
+    const branchRowsDue = branchState?.codes.length
+      ? isCcnBranchShop(shopId)
+        ? selectCcnBranchRows(rows, branchState.readAt, Date.now())
+        : selectBranchRows(rows, branchState.readAt, {
+            now: Date.now(),
+            minAgeHours: SIRENA_BRANCH_MIN_AGE_HOURS,
+            maxRows: options.maxBranchRows,
+          })
       : null;
     const branchQueue: Array<{
       row: ShopPriceRow;
@@ -642,14 +679,31 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
       });
     };
 
+    // The SKU the store answered with; a Jumbo URL can hold more than one.
+    const skuByRow = new Map<ShopPriceRow, string>();
+    const skuOf = (row: ShopPriceRow) => skuByRow.get(row);
+    const noteSkus = (chunkRows: ShopPriceRow[], items: { has(sku: string): boolean }) => {
+      for (const row of chunkRows) {
+        const sku = batchLookupKeys(row)?.keys.find((key) => items.has(key));
+        if (sku) skuByRow.set(row, sku);
+      }
+    };
+
     const settle = (row: ShopPriceRow, priced: ScrapePriceResult, source: string) => {
-      // The catalog's «agotado online» is one branch's. An offer whose branches
+      // Sirena's catalog «agotado online» is one branch's. An offer whose branches
       // were read keeps the flag they gave it.
       const result =
-        priced.status === "ok" && branchRowsDue && sirenaBranches?.readAt.has(row.productId)
+        shopId === 1 && priced.status === "ok" && branchRowsDue && branchState?.readAt.has(row.productId)
           ? { ...priced, outOfStockOnline: undefined }
           : priced;
       record(row, result, source);
+
+      // Nacional and Jumbo: also the ones out of stock online, which the
+      // branches often have.
+      const sku = isCcnBranchShop(shopId) ? skuOf(row) : undefined;
+      if (sku && result.status === "ok" && branchRowsDue?.has(row)) {
+        branchQueue.push({ row, skuId: sku, result });
+      }
 
       // An already hidden price that is still unavailable needs no write.
       if (row.hidden && result.status !== "ok") {
@@ -778,6 +832,7 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
         continue;
       }
 
+      if (outcome.listed) noteSkus(chunk.rows, outcome.listed);
       const writes = [];
       for (const row of chunk.rows) {
         const result = outcome.results.get(row);
@@ -859,6 +914,7 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
         }
 
         const matches = matchSkuItems(chunk.rows, lookup.items);
+        noteSkus(chunk.rows, lookup.items);
         const writes = [];
         for (const row of chunk.rows) {
           const keys = batchLookupKeys(row)?.keys ?? [];
@@ -910,15 +966,40 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
       }
     }
 
-    // Sirena's branches, once every price is on its way. Only the branch rows
-    // and the flag are written, so a failure here leaves the prices alone.
-    if (sirenaBranches && branchQueue.length > 0) {
-      const { sellers } = sirenaBranches;
-      const perRequest = sirenaProductsPerSimulation(sellers.length);
+    // The branches, once every price is on its way. Only the branch rows and
+    // (Sirena) the flag are written, so a failure here leaves the prices alone.
+    const tooManyBranches =
+      isCcnBranchShop(shopId) && (branchState?.codes.length ?? 0) > CCN_MAX_BRANCHES_PER_REQUEST;
+    if (tooManyBranches) {
+      report.failures.push(`more_than_${CCN_MAX_BRANCHES_PER_REQUEST}_branches`);
+    }
+    if (branchState && branchQueue.length > 0 && !tooManyBranches) {
+      const { codes } = branchState;
+      const writeBranches = (items: Parameters<typeof applyStockSignalsBatch>[1]) => {
+        if (options.dryRun) return;
+        queueWrite(async () => {
+          const { changedProductIds, failedProductIds } = await applyStockSignalsBatch(shopId, items);
+          for (const productId of failedProductIds) {
+            report.rowFailures.push(`${productId}:branches_write`);
+          }
+          if (isCcnBranchShop(shopId)) {
+            for (const productId of changedProductIds) pagesToRefresh.add(productId);
+            return;
+          }
+          await mapWithConcurrency([...changedProductIds], options.concurrency, revalidateProduct);
+        });
+      };
+      // Nacional and Jumbo: written once all were read, to tell a branch that
+      // stopped answering from products it does not carry.
+      const ccnRead: Array<{ offer: ShopPriceRow; result: ScrapePriceSuccess }> = [];
+      const perRequest = isCcnBranchShop(shopId)
+        ? CCN_PRODUCTS_PER_BRANCH_REQUEST
+        : sirenaProductsPerSimulation(codes.length);
       const groups: Array<{ group: typeof branchQueue; split: boolean }> = [];
       for (let index = 0; index < branchQueue.length; index += perRequest) {
         groups.push({ group: branchQueue.slice(index, index + perRequest), split: false });
       }
+      let branchFailures = 0;
       while (groups.length > 0) {
         const { group, split } = groups.shift()!;
         if (halted()) {
@@ -931,11 +1012,10 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
         if (split) {
           splitRequests += 1;
         }
-        const lookup = await fetchSirenaBranches(
-          group.map((item) => item.skuId),
-          sellers,
-          options.requestConfig
-        );
+        const skuIds = group.map((item) => item.skuId);
+        const lookup = isCcnBranchShop(shopId)
+          ? await fetchCcnBranches(shopId, skuIds, codes, options.requestConfig)
+          : await fetchSirenaBranches(skuIds, codes, options.requestConfig);
         // No product answered by every branch: a branch is probably gone, and
         // three such answers in a row stop asking.
         const reason = !lookup.ok
@@ -943,13 +1023,22 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
           : lookup.branches.size === 0
             ? "no_product_answered"
             : null;
-        recordRequest(reason, !split);
+        // Nacional's branches must not stop the prices of Merca Jumbo and Jumbo,
+        // next in this queue: three failures in a row end these branches only.
+        const ownFailures = isCcnBranchShop(shopId);
+        recordRequest(reason, !split && !ownFailures);
+        if (ownFailures && !split) {
+          branchFailures = reason === null ? 0 : branchFailures + 1;
+        }
         if (!lookup.ok) {
           console.error(
             `[ERROR] ${shopName} branches of ${group.length} rows failed${split ? " (split)" : ""} reason=${lookup.reason}`
           );
           if (BACKOFF_REASONS.has(lookup.reason)) {
             report.failures.push(`branches:${lookup.reason}`);
+          } else if (branchFailures >= MAX_CONSECUTIVE_FAILURES) {
+            report.failures.push(`branches:${branchFailures}_consecutive_failures:${lookup.reason}`);
+            break;
           } else if (group.length > 1 && splitRequests + 2 <= options.maxSplitRequests) {
             // As with prices: a passing error is asked again, and a product
             // that breaks the request ends up alone.
@@ -986,25 +1075,33 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
             branches: result.locations.length,
           });
         }
-        if (options.dryRun) {
-          continue;
+        if (isCcnBranchShop(shopId)) {
+          ccnRead.push(...items);
+        } else {
+          writeBranches(items);
         }
+      }
 
-        queueWrite(async () => {
-          const { changedProductIds, failedProductIds } = await applyStockSignalsBatch(shopId, items);
-          for (const productId of failedProductIds) {
-            report.rowFailures.push(`${productId}:branches_write`);
-          }
-          await mapWithConcurrency([...changedProductIds], options.concurrency, revalidateProduct);
-        });
+      if (ccnRead.length > 0) {
+        // A few products (a retry) may well be missing from a small branch.
+        const silent =
+          ccnRead.length >= CCN_PRODUCTS_PER_BRANCH_REQUEST
+            ? silentCcnBranches(codes, ccnRead.map((item) => item.result.locations ?? []))
+            : [];
+        if (silent.length === 0) {
+          writeBranches(ccnRead);
+        } else {
+          // Closed or not answering: what was stored stays.
+          report.failures.push(`silent_branches:${silent.join(",")}`);
+        }
       }
     }
 
     if (
       report.branchUnanswered >
       Math.max(
-        SIRENA_BRANCH_MIN_UNANSWERED_TO_FAIL,
-        branchQueue.length * SIRENA_BRANCH_MAX_UNANSWERED_SHARE
+        BRANCH_MIN_UNANSWERED_TO_FAIL,
+        branchQueue.length * BRANCH_MAX_UNANSWERED_SHARE
       )
     ) {
       report.failures.push(`branches_unanswered_${report.branchUnanswered}`);
@@ -1029,6 +1126,7 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
   }
 
   await pendingWrites;
+  await refreshPages([...pagesToRefresh], options.concurrency);
   if (writeErrors.length > 0) {
     throw writeErrors[0];
   }
@@ -1113,9 +1211,7 @@ async function main() {
   const staleRows =
     dryRun || partialRun ? [] : await findStaleVisibleRows(maxAgeHours, hostGroups.flat());
   const staleBranches =
-    dryRun || partialRun || !hostGroups.flat().includes(1)
-      ? 0
-      : await countStaleSirenaBranches();
+    dryRun || partialRun ? 0 : await countStaleBranches(hostGroups.flat().filter(readsBranches));
   const reports = groups.flatMap((group) => group.reports);
   const failures = reports.flatMap((report) =>
     report.failures.map((failure) => `${SHOP_NAMES[report.shopId]}:${failure}`)
@@ -1134,14 +1230,14 @@ async function main() {
         .sort((a, b) => b[1] - a[1])
         .map(([outcome, count]) => `${outcome} ${count}`)
         .join(", ");
-      return `- ${SHOP_NAMES[report.shopId]} (${report.minutes.toFixed(1)} min): ${report.rows} rows, ${report.batchRequests} batch requests (${report.batchFound} found${report.emptyBatches ? `, ${report.emptyBatches} listed nothing` : ""}), ${report.lookups} single lookups, ${report.stockRequests} stock checks, ${report.shopId === 1 ? `${report.branchRequests} branch requests (${report.branchRows} offers, ${report.branchUnanswered} unanswered), ` : ""}${report.hiddenUnchanged} still hidden, ${report.priceChanges} price changes; ${outcomes}`;
+      return `- ${SHOP_NAMES[report.shopId]} (${report.minutes.toFixed(1)} min): ${report.rows} rows, ${report.batchRequests} batch requests (${report.batchFound} found${report.emptyBatches ? `, ${report.emptyBatches} listed nothing` : ""}), ${report.lookups} single lookups, ${report.stockRequests} stock checks, ${readsBranches(report.shopId) ? `${report.branchRequests} branch requests (${report.branchRows} offers, ${report.branchUnanswered} unanswered), ` : ""}${report.hiddenUnchanged} still hidden, ${report.priceChanges} price changes; ${outcomes}`;
     }),
     `- Stopped early: ${stopped.length ? stopped.join(", ") : "no"}`,
     `- Failures: ${failures.length}${failures.length ? ` (${[...new Set(failures)].slice(0, 10).join(", ")})` : ""}`,
     `- Products the store could not price: ${rowFailures.length}${rowFailures.length ? ` (${rowFailures.slice(0, 10).join(", ")})` : ""} (the run fails above ${maxRowFailures})`,
     `- Visible prices older than ${maxAgeHours}h: ${dryRun || partialRun ? "not checked" : staleRows.length} (the run fails above ${maxStaleRows})`,
     ...(staleBranches > 0
-      ? [`- Sirena offers whose branches are older than ${SIRENA_BRANCH_MAX_AGE_HOURS}h: ${staleBranches} (the run fails above ${SIRENA_BRANCH_MAX_STALE})`]
+      ? [`- Offers whose branches are older than ${BRANCH_MAX_AGE_HOURS}h: ${staleBranches} (the run fails above ${BRANCH_MAX_STALE})`]
       : []),
   ];
   console.log(summary.join("\n"));
@@ -1157,7 +1253,7 @@ async function main() {
     failures.length > 0 ||
     rowFailures.length > maxRowFailures ||
     staleRows.length > maxStaleRows ||
-    staleBranches > SIRENA_BRANCH_MAX_STALE
+    staleBranches > BRANCH_MAX_STALE
   ) {
     throw new Error(
       `Batch price sync needs attention: failures=${failures.length} rowFailures=${rowFailures.length} stale=${staleRows.length} staleBranches=${staleBranches}`
