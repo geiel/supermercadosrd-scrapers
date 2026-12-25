@@ -813,11 +813,12 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
         // such batch can be delisted or just sold out products the search
         // index still counts. The single lookup would ask the same GraphQL.
         // Hidden rows are recorded but not settled, so the next run rechecks
-        // them instead of waiting a day.
+        // them instead of waiting a day. Past the lookup limit the run already
+        // fails: the rest keep their prices without asking REST.
         if (emptyItems) {
           report.emptyBatches += 1;
           for (const row of chunk.rows) {
-            if (row.hidden) {
+            if (row.hidden || emptyListed.size > options.maxLookups) {
               record(row, error(shopId, outcome.reason, true, false), "batch");
             } else {
               leftOut.push(row);
