@@ -294,7 +294,9 @@ test("Magento stores read stock_status, and anything else is no signal", () => {
   assert.equal(result.status === "ok" && result.outOfStockOnline, true);
 });
 
-const { toCcnLeftOutResult, readCcnRestListing } = await import("./shops/ccn-rest-stock.js");
+const { toCcnEmptyListingResult, toCcnLeftOutResult, readCcnRestListing } = await import(
+  "./shops/ccn-rest-stock.js"
+);
 
 test("CCN: a product GraphQL left out is out of stock online while its website still sells it", () => {
   const item = (status: number, websites: number[], extra: Array<{ attribute_code: string; value: unknown }> = []) => ({
@@ -438,4 +440,24 @@ test("CCN REST: only a listing holding every item it counts proves an absence", 
   assert.deepEqual(readCcnRestListing(7, null), { ok: false, reason: "invalid_payload" });
   const empty = readCcnRestListing(7, { items: [], total_count: 0 });
   assert.equal(empty.ok && empty.items.size, 0);
+});
+
+test("CCN: an empty GraphQL listing hides only the products REST says are gone", () => {
+  const item = (status: number, websites: number[]) => ({
+    sku: "2209567",
+    status,
+    price: 64.95,
+    extension_attributes: { website_ids: websites },
+  });
+
+  // Still sold: neither hidden nor marked out of stock, the stored price stays.
+  const sold = toCcnEmptyListingResult(3, item(1, [1, 51]));
+  assert.equal(sold.status === "error" && sold.reason, "empty_items");
+  assert.equal(sold.status === "error" && sold.hide, false);
+
+  // Disabled, or off the store's website: gone.
+  for (const gone of [item(2, [51]), item(1, [1])]) {
+    const result = toCcnEmptyListingResult(3, gone);
+    assert.equal(result.status === "not_found" && result.hide, true);
+  }
 });

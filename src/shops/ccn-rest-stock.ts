@@ -3,6 +3,7 @@ import { fetchWithRetryDetailed, getNacionalHeaders } from "../http-client.js";
 import { error, notFound, ok, withStock } from "../result.js";
 import type { FetchWithRetryConfig, ScrapePriceResult } from "../types.js";
 import { resolveJumboStoreCode } from "./jumbo-shared.js";
+import { MAGENTO_EMPTY_ITEMS_REASON } from "./magento-graphql-batch.js";
 import { resolveMercaJumboStoreCode } from "./merca-jumbo-shared.js";
 import { isSpecialPriceActive, parsePrice } from "./nacional.js";
 
@@ -205,4 +206,17 @@ export function toCcnLeftOutResult(
     // Merca Jumbo lists its branches: none has it, so the old rows go.
     { outOfStockOnline: true, ...(shopId === 7 ? { locations: [] } : {}) }
   );
+}
+
+/**
+ * A product in a batch GraphQL counted but listed nothing of. The empty list
+ * does not say it is out of stock, so REST only decides whether it is gone; a
+ * product still sold keeps its stored price and stock until a later run gets
+ * a complete list. On 2026-12-25 Jumbo answered this way for 149 products
+ * that had just run out of stock, and the single lookup, which asks the same
+ * GraphQL, hid them all.
+ */
+export function toCcnEmptyListingResult(shopId: CcnStockShopId, item: CcnRestItem): ScrapePriceResult {
+  const result = toCcnLeftOutResult(shopId, item);
+  return result.status === "ok" ? error(shopId, MAGENTO_EMPTY_ITEMS_REASON, true, false) : result;
 }
