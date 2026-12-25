@@ -13,6 +13,11 @@ on:
     workflows: [scrape-sync-batch-prices]
     types: [requested]
   workflow_dispatch:
+    inputs:
+      hidden_recheck_hours:
+        description: Recheck products hidden for longer than this many hours
+        type: number
+        default: 24
 
 concurrency:
   group: scrape-sync-ccn-prices
@@ -66,4 +71,5 @@ jobs:
           PLAZA_LAMA_DPL_API_KEY: ${{ secrets.PLAZA_LAMA_DPL_API_KEY }}
           PRICESMART_PRODUCT_API_URL: ${{ secrets.PRICESMART_PRODUCT_API_URL }}
           PRICESMART_DISCOVERY_API_URL: ${{ secrets.PRICESMART_DISCOVERY_API_URL }}
-        run: pnpm scrape:sync-batch-prices --shop-ids 2,7,3
+          HIDDEN_RECHECK_HOURS: ${{ inputs.hidden_recheck_hours || 24 }}
+        run: pnpm scrape:sync-batch-prices --shop-ids 2,7,3 --hidden-recheck-hours "$HIDDEN_RECHECK_HOURS"

@@ -40,6 +40,7 @@ import {
 import {
   fetchCcnRestProductsBySkus,
   isCcnStockShop,
+  toCcnEmptyListingResult,
   toCcnLeftOutResult,
 } from "../shops/ccn-rest-stock.js";
 import { toSirenaVtexPriceResult } from "../shops/sirena.js";
@@ -98,6 +99,8 @@ const BACKOFF_REASONS = new Set(["http_403", "http_429", "http_503"]);
 const SHOP_ONLY_BACKOFF_REASONS = new Set(["http_403"]);
 const MAX_CONSECUTIVE_FAILURES = 3;
 
+// --hidden-recheck-hours lowers it for one run, to bring back products hidden
+// by mistake without waiting a day.
 const HIDDEN_RECHECK_HOURS = 24;
 
 // ~13,500 offers in runs of 2,400 every 2 hours: about 12 hours per round,
@@ -173,7 +176,8 @@ const priceIsVisible = or(
 async function loadShopRows(
   shopId: BatchPriceShopId,
   productId: number | null,
-  limit: number | null
+  limit: number | null,
+  hiddenRecheckHours: number
 ) {
   const query = db
     .select({
@@ -208,7 +212,7 @@ async function loadShopRows(
           ? or(
               priceIsVisible,
               isNull(productsShopsPrices.updateAt),
-              sql`${productsShopsPrices.updateAt} < now() - (${HIDDEN_RECHECK_HOURS}::float8 * interval '1 hour')`
+              sql`${productsShopsPrices.updateAt} < now() - (${hiddenRecheckHours}::float8 * interval '1 hour')`
             )
           : eq(productsShopsPrices.productId, productId)
       )
@@ -513,6 +517,7 @@ type RunOptions = {
   delayMinMs: number;
   delayMaxMs: number;
   requestConfig: FetchWithRetryConfig;
+  hiddenRecheckHours: number;
   productId: number | null;
   limit: number | null;
   // One JSON line per priced row, appended as the run goes.
@@ -609,7 +614,12 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
     const shopStartedAt = Date.now();
     splitRequests = 0;
     shopStoppedReason = null;
-    const rows = await loadShopRows(shopId, options.productId, options.limit);
+    const rows = await loadShopRows(
+      shopId,
+      options.productId,
+      options.limit,
+      options.hiddenRecheckHours
+    );
     const report: ShopReport = {
       shopId,
       rows: rows.length,
@@ -635,6 +645,8 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
     // Nacional, Jumbo and Merca Jumbo: rows a good GraphQL response left out,
     // visible and hidden. Their REST check tells out of stock from gone.
     const leftOut: ShopPriceRow[] = [];
+    // The ones of an empty listing: REST can only tell which of them are gone.
+    const emptyListed = new Set<ShopPriceRow>();
 
     const branchState = readsBranches(shopId) ? await loadBranchState(shopId) : null;
     const branchRowsDue = branchState?.codes.length
@@ -797,9 +809,9 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
         }
 
         // Splitting cannot help when the store lists nothing. Visible rows
-        // get the single lookup, as rows a good response leaves out do: one
-        // such batch can be delisted products the search index still counts,
-        // and a store view that lists nothing ends at the lookup limit.
+        // get the REST check, which hides only the ones the store dropped: one
+        // such batch can be delisted or just sold out products the search
+        // index still counts. The single lookup would ask the same GraphQL.
         // Hidden rows are recorded but not settled, so the next run rechecks
         // them instead of waiting a day.
         if (emptyItems) {
@@ -808,7 +820,8 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
             if (row.hidden) {
               record(row, error(shopId, outcome.reason, true, false), "batch");
             } else {
-              missing.push(row);
+              leftOut.push(row);
+              emptyListed.add(row);
             }
           }
           continue;
@@ -922,7 +935,9 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
           // A SKU REST listed but could not read says nothing; one it did not
           // list at all (in a complete answer) is gone.
           const result = item
-            ? toCcnLeftOutResult(shopId, item)
+            ? emptyListed.has(row)
+              ? toCcnEmptyListingResult(shopId, item)
+              : toCcnLeftOutResult(shopId, item)
             : keys.some((key) => lookup.items.has(key))
               ? error(shopId, "invalid_stock_item", false, false)
               : notFound(shopId, "product_not_found", true);
@@ -1107,8 +1122,9 @@ async function syncHostGroup(shopIds: BatchPriceShopId[], options: RunOptions) {
       report.failures.push(`branches_unanswered_${report.branchUnanswered}`);
     }
 
-    // The lookup limit alone does not say why the batches found so little.
-    if (report.emptyBatches > 0 && report.failures.includes("lookup_limit_reached")) {
+    // A few empty batches settle by themselves; a store view that lists
+    // nothing leaves its prices unchecked and must fail the run.
+    if (emptyListed.size > options.maxLookups) {
       report.failures.push(`${MAGENTO_EMPTY_ITEMS_REASON}_in_${report.emptyBatches}_batches`);
     }
 
@@ -1177,6 +1193,7 @@ async function main() {
       timeoutMs: parseNumberArg(args, "--timeout", 20000),
       maxRetries: parseNumberArg(args, "--retries", 3),
     },
+    hiddenRecheckHours: parseNumberArg(args, "--hidden-recheck-hours", HIDDEN_RECHECK_HOURS),
     productId: parseOptionalIntegerArg(args, "--product-id"),
     limit: parseOptionalIntegerArg(args, "--limit"),
     reportPath,
