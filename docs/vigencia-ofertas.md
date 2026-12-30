@@ -3,7 +3,7 @@
 ## Activación
 
 Aplicar `migrations/20261230_capture_promotion_ends.sql` antes de desplegar los
-scrapers. El archivo crea el historial y una tabla con la hora de la última lectura por oferta. Los procesos que
+scrapers. El archivo crea el historial y una tabla con la hora de la última lectura por oferta y por sucursal en las respuestas parciales. Los procesos que
 guardan precios necesitan permisos de lectura, inserción y actualización sobre
 ambas tablas. El historial empieza con las siguientes lecturas. Los precios antiguos
 por sí solos no permiten reconstruir qué fecha anunció la tienda.

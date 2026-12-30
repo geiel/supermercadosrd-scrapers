@@ -101,10 +101,21 @@ export function promotionHistoryQuery(snapshots: PromotionSnapshot[], observedAt
         AND (i.hidden OR (p."currentPrice" = i."currentPrice"
           AND p."regularPrice" IS NOT DISTINCT FROM i."regularPrice"
           AND p."locationId" IS NOT DISTINCT FROM i."locationId"))
+    ), newer AS MATERIALIZED (
+      -- A complete observation supersedes all earlier reads. A partial one
+      -- protects only its own branch from inserts, extensions and removals.
+      SELECT o."shopId", o."productId", o.scope
+      FROM product_promotion_observations o JOIN matched m USING ("shopId", "productId")
+      WHERE o."observedAt" > m.seen
     ), accepted AS (
-      INSERT INTO product_promotion_observations ("shopId", "productId", "observedAt")
-      SELECT "shopId", "productId", seen FROM matched
-      ON CONFLICT ("shopId", "productId") DO UPDATE SET "observedAt" = excluded."observedAt"
+      INSERT INTO product_promotion_observations ("shopId", "productId", scope, "observedAt")
+      SELECT m."shopId", m."productId", CASE WHEN m.complete THEN '' ELSE m."locationId" END, m.seen
+      FROM matched m
+      WHERE NOT EXISTS (
+        SELECT 1 FROM newer n WHERE n."shopId" = m."shopId" AND n."productId" = m."productId"
+          AND (n.scope = '' OR (NOT m.complete AND n.scope = m."locationId"))
+      )
+      ON CONFLICT ("shopId", "productId", scope) DO UPDATE SET "observedAt" = excluded."observedAt"
       WHERE product_promotion_observations."observedAt" <= excluded."observedAt"
       RETURNING "shopId", "productId"
     ), latest AS (
@@ -114,6 +125,9 @@ export function promotionHistoryQuery(snapshots: PromotionSnapshot[], observedAt
       FROM latest m CROSS JOIN LATERAL jsonb_to_recordset(m.prices) AS d(
         branch text, "currentPrice" numeric, "regularPrice" numeric,
         source text, "endsOn" date, "endsAt" timestamptz, "promotionEndUnknown" boolean
+      )
+      WHERE NOT EXISTS (
+        SELECT 1 FROM newer n WHERE n."shopId" = m."shopId" AND n."productId" = m."productId" AND n.scope = d.branch
       )
     ), previous AS (
       SELECT h.id, m.seen,
@@ -125,6 +139,9 @@ export function promotionHistoryQuery(snapshots: PromotionSnapshot[], observedAt
         AND d.branch = h.branch
       WHERE h."supersededAt" IS NULL AND (m.complete OR h.branch = m."locationId")
         AND h."lastSeenAt" <= m.seen
+        AND NOT EXISTS (
+          SELECT 1 FROM newer n WHERE n."shopId" = h."shopId" AND n."productId" = h."productId" AND n.scope = h.branch
+        )
         AND NOT (d."promotionEndUnknown" IS TRUE AND h."currentPrice" = d."currentPrice"
           AND h."regularPrice" = d."regularPrice")
     ), refreshed AS (

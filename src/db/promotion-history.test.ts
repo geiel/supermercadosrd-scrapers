@@ -85,6 +85,32 @@ test("promotion history tracks extensions independently of price and branch stoc
   await write(6, snapshot(ok(3, "75", "100"))!, snapshot(notFound(8, "missing"))!);
   await write(5, original); // a late response cannot reopen a closed version
   assert.deepEqual((await history()).map((r) => r.closed), [3, 6, 3, 6]);
+
+  // A delayed complete answer can still extend GLA after a newer partial
+  // read of GAD. It must neither reopen GAD nor retire a newer GAD offer.
+  await db.exec('UPDATE products_shops_prices SET hidden = false WHERE "shopId" = 8');
+  await write(7, both);
+  await write(9, snapshot(garrido)!);
+  const changed = { ...both, prices: both.prices.map((p) => ({
+    ...p, endsAt: "2026-12-29T23:00:00Z",
+  })) };
+  await write(8, changed);
+  await write(5, snapshot(garrido)!);
+  const active = async () => (await history()).filter((r) => r.closed === null);
+  assert.deepEqual(await active(), [
+    { branch: "GLA", deadline: "2026-12-29", first: 8, last: 8, closed: null },
+  ]);
+  await write(11, snapshot({ ...garrido, promotion: {
+    source: "promotion.endDateTime", endsAt: "2026-12-31T23:00:00Z",
+  } })!);
+  await write(10, both);
+  assert.deepEqual(await active(), [
+    { branch: "GAD", deadline: "2026-12-31", first: 11, last: 11, closed: null },
+    { branch: "GLA", deadline: "2026-12-21", first: 10, last: 10, closed: null },
+  ]);
+  await write(12, both);
+  await write(11, snapshot(garrido)!);
+  assert.deepEqual((await active()).map((r) => r.branch), ["GAD", "GLA"]);
 });
 
 test("optional history retries transient errors and reports missing schema without failing the job", async () => {
