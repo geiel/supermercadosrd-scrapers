@@ -5,7 +5,8 @@ import type { FetchWithRetryConfig } from "../types.js";
 function rejectsEndDate(answer: unknown) {
   if (!answer || typeof answer !== "object" || !("errors" in answer)) return false;
   return Array.isArray(answer.errors) && answer.errors.some((e) =>
-    typeof e?.message === "string" && /Cannot query field ["']endDateTime["']/.test(e.message)
+    e?.extensions?.code === "GRAPHQL_VALIDATION_FAILED" ||
+    (typeof e?.message === "string" && /\bendDateTime\b/.test(e.message))
   );
 }
 

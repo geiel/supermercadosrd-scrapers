@@ -126,7 +126,8 @@ test("an explicit GraphQL rejection of endDateTime falls back once to the price 
     const dates = body[0].query.includes("endDateTime");
     requests.push(dates);
     return Response.json(body.map(() => dates
-      ? { errors: [{ message: 'Cannot query field "endDateTime" on type "Promotion".' }] }
+      ? body.length > 1 ? { errors: [{ extensions: { code: "GRAPHQL_VALIDATION_FAILED" } }] }
+      : { errors: [{ message: 'Cannot query field "endDateTime" on type "Promotion".' }] }
       : { data: { getProductsBySKU: [{
           sku: "300169", price: 439, promotion: { isActive: true, conditions: [{ price: 334 }] },
         }] } }

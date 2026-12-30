@@ -5,7 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { error, notFound, ok } from "../result.js";
 import type { ScrapePriceResult } from "../types.js";
-import { promotionHistoryQuery, promotionSnapshot, type PromotionSnapshot } from "./promotion-history.js";
+import { lockPromotionOffers, promotionHistoryQuery, promotionSnapshot, savePromotionChunk, type PromotionSnapshot } from "./promotion-history.js";
 import type { ShopPriceRow } from "./scrape-write-plan.js";
 
 function snapshot(result: ScrapePriceResult) {
@@ -34,9 +34,13 @@ test("promotion history tracks extensions independently of price and branch stoc
       (1, 8, 'url', null, false, 75, 100, 'GAD')
   `);
   const write = (day: number, ...items: PromotionSnapshot[]) => {
-    const query = promotionHistoryQuery(items, new Date(Date.UTC(2026, 11, day)));
-    const { sql, params } = new PgDialect().sqlToQuery(query);
-    return db.query(sql, params);
+    return db.transaction(async (tx) => {
+      const history = promotionHistoryQuery(items, new Date(Date.UTC(2026, 11, day)));
+      for (const query of [lockPromotionOffers(items), history]) {
+        const { sql, params } = new PgDialect().sqlToQuery(query);
+        await tx.query(sql, params);
+      }
+    });
   };
   const history = async () => (await db.query<{ closed: number | null }>(`
     SELECT branch, coalesce("endsOn", ("endsAt" AT TIME ZONE 'UTC')::date)::text AS deadline,
@@ -75,4 +79,19 @@ test("promotion history tracks extensions independently of price and branch stoc
   await write(6, snapshot(ok(3, "75", "100"))!, snapshot(notFound(8, "missing"))!);
   await write(5, original); // a late response cannot reopen a closed version
   assert.deepEqual((await history()).map((r) => r.closed), [3, 6, 3, 6]);
+});
+
+test("optional history retries transient errors and reports missing schema without failing the job", async () => {
+  const rows = [snapshot(ok(3, "75", "100"))!];
+  const warnings: string[] = [];
+  let calls = 0;
+  await savePromotionChunk(rows, async () => {
+    if (++calls === 1) throw { cause: { code: "40P01" } };
+  }, (warning) => warnings.push(warning));
+  assert.equal(calls, 2);
+  assert.equal(warnings.length, 0);
+  await savePromotionChunk(rows, async () => {
+    throw { cause: { code: "42P01" } };
+  }, (warning) => warnings.push(warning));
+  assert.match(warnings[0], /PROMOTION.*shops=3 count=1 attempts=1 code=42P01/);
 });

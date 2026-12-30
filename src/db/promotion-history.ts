@@ -47,6 +47,41 @@ export function promotionSnapshot([row, result]: ScrapeWriteEntry) {
 
 export type PromotionSnapshot = NonNullable<ReturnType<typeof promotionSnapshot>>;
 
+// In READ COMMITTED, a statement that waits for a concurrent writer keeps
+// its old snapshot. Lock first, then read history in a fresh statement.
+export function lockPromotionOffers(rows: PromotionSnapshot[]) {
+  const keys = rows.map(({ shopId, productId }) => ({ shopId, productId }));
+  return sql`
+    SELECT p."productId"
+    FROM products_shops_prices p
+    JOIN jsonb_to_recordset(${JSON.stringify(keys)}::jsonb)
+      AS k("productId" int, "shopId" int) USING ("productId", "shopId")
+    ORDER BY p."shopId", p."productId" FOR UPDATE OF p
+  `;
+}
+
+// The price has already committed. Never stop the remaining price jobs
+// for a failure of this secondary history, or log the query's payload.
+export async function savePromotionChunk(
+  rows: PromotionSnapshot[],
+  save: () => Promise<void>,
+  warn: (message: string) => void = console.warn
+) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await save();
+      return;
+    } catch (error) {
+      const failure = error as { cause?: { code?: string }; code?: string } | null;
+      const code = failure?.cause?.code ?? failure?.code ?? "unknown";
+      if (attempt === 1 && /^(08|40|55P03|57P0|ETIMEDOUT|ECONN)/.test(code)) continue;
+      const shops = [...new Set(rows.map((row) => row.shopId))].join(",");
+      warn(`[PROMOTION] failed shops=${shops} count=${rows.length} attempts=${attempt} code=${code}`);
+      return;
+    }
+  }
+}
+
 // Recheck the saved offer after the usual price writes, including a Bravo
 // relink. Only a complete response can retire a different branch's evidence.
 // The dependency on refreshed makes a replacement close before it is inserted.
@@ -66,7 +101,6 @@ export function promotionHistoryQuery(snapshots: PromotionSnapshot[], observedAt
         AND (i.hidden OR (p."currentPrice" = i."currentPrice"
           AND p."regularPrice" IS NOT DISTINCT FROM i."regularPrice"
           AND p."locationId" IS NOT DISTINCT FROM i."locationId"))
-      ORDER BY p."shopId", p."productId" FOR UPDATE OF p
     ), dated AS (
       SELECT m."productId", m."shopId", m.seen, d.*
       FROM matched m CROSS JOIN LATERAL jsonb_to_recordset(m.prices) AS d(

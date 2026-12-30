@@ -1,6 +1,6 @@
 import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { db } from "./client.js";
-import { promotionHistoryQuery, promotionSnapshot, type PromotionSnapshot } from "./promotion-history.js";
+import { lockPromotionOffers, promotionHistoryQuery, promotionSnapshot, savePromotionChunk, type PromotionSnapshot } from "./promotion-history.js";
 import {
   measurementTypes,
   productMeasurements,
@@ -207,7 +207,13 @@ async function capturePromotions(entries: readonly ScrapeWriteEntry[], observedA
   }
   const rows = [...snapshots.values()];
   for (let i = 0; i < rows.length; i += BATCH_TOUCH_CHUNK_SIZE) {
-    await db.execute(promotionHistoryQuery(rows.slice(i, i + BATCH_TOUCH_CHUNK_SIZE), observedAt));
+    const chunk = rows.slice(i, i + BATCH_TOUCH_CHUNK_SIZE);
+    await savePromotionChunk(chunk, () =>
+      db.transaction(async (tx) => {
+        await tx.execute(lockPromotionOffers(chunk));
+        await tx.execute(promotionHistoryQuery(chunk, observedAt));
+      }, { isolationLevel: "read committed" })
+    );
   }
 }
 
