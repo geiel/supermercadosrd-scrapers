@@ -118,7 +118,9 @@ test("promotion history tracks extensions independently of price and branch stoc
     source: "promotion.endDateTime", endsAt: "2026-12-30T23:00:00Z",
   } })!);
   await write(14, { ...changed, api: "other" }); // a relink still blocks the whole response
-  assert.equal((await active())[1]?.first, 12);
+  assert.equal((await active())[1]?.first, 10);
+  await write(14, snapshot(ok(8, "76", "100", "GLA"))!); // mismatched partial is not evidence
+  assert.equal((await active())[1]?.first, 10);
   await write(13, changed); // quotes 75 for GAD, extends GLA
   assert.deepEqual(await active(), [
     { branch: "GAD", deadline: "2026-12-30", first: 15, last: 15, closed: null },

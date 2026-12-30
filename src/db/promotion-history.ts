@@ -112,10 +112,10 @@ export function promotionHistoryQuery(snapshots: PromotionSnapshot[], observedAt
       -- A newer partial read may have changed the primary price. That
       -- branch is excluded below; the other branches still have evidence.
       SELECT l.* FROM linked l
-      WHERE l.hidden OR l.same_price OR EXISTS (
+      WHERE l.hidden OR l.same_price OR (l.complete AND EXISTS (
         SELECT 1 FROM newer n WHERE n."shopId" = l."shopId" AND n."productId" = l."productId"
           AND n.scope <> '' AND n.scope = l.primary_branch
-      )
+      ))
     ), accepted AS (
       INSERT INTO product_promotion_observations ("shopId", "productId", scope, "observedAt")
       SELECT m."shopId", m."productId", CASE WHEN m.complete THEN '' ELSE m."locationId" END, m.seen
