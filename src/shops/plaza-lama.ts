@@ -1,7 +1,8 @@
+import { timestampEnd, withPromotion } from "../promotion.js";
 import { z } from "zod";
 import { parseUnit } from "../unit-utils.js";
-import { PLAZA_LAMA_GRAPHQL_URL } from "../api-endpoints.js";
-import { fetchWithRetry, getPlazaLamaHeaders } from "../http-client.js";
+import { fetchInstaleapProducts } from "./instaleap-products.js";
+import { getPlazaLamaHeaders } from "../http-client.js";
 import { error, notFound, ok } from "../result.js";
 import {
   buildPurchaseTerms,
@@ -31,6 +32,7 @@ const query = `query GetProductsBySKU($getProductsBySKUInput: GetProductsBySKUIn
     isActive
     isAvailable
     promotion {
+      endDateTime
       isActive
       conditions {
         price
@@ -56,6 +58,7 @@ const responseSchema = z.array(
           promotion: z
             .object({
               isActive: z.boolean().optional(),
+              endDateTime: z.unknown().optional(),
               conditions: z.array(
                 z.object({
                   price: z.number(),
@@ -120,21 +123,11 @@ export async function scrapePlazaLamaPrice(
     },
   ];
 
-  const response = await fetchWithRetry(
-    PLAZA_LAMA_GRAPHQL_URL,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-      headers: getPlazaLamaHeaders(),
-    },
-    requestConfig
-  );
-
-  if (!response) {
+  const jsonResponse = await fetchInstaleapProducts(payload, getPlazaLamaHeaders(), requestConfig);
+  if (jsonResponse === undefined) {
     return error(shopId, "request_failed", true, false);
   }
 
-  const jsonResponse: unknown = await response.json().catch(() => null);
   if (!jsonResponse) {
     return error(shopId, "invalid_json", true, false);
   }
@@ -201,7 +194,7 @@ export async function scrapePlazaLamaPrice(
       })
     : undefined;
 
-  return ok(
+  const result = ok(
     shopId,
     String(currentPrice),
     String(first.price),
@@ -210,4 +203,10 @@ export async function scrapePlazaLamaPrice(
     undefined,
     purchaseTerms
   );
+  if (first.promotion?.isActive && first.promotion.endDateTime === undefined && currentPrice < first.price) {
+    return { ...result, promotionEndUnknown: true };
+  }
+  return withPromotion(result, first.promotion?.isActive === true
+    ? timestampEnd("promotion.endDateTime", first.promotion.endDateTime)
+    : undefined);
 }

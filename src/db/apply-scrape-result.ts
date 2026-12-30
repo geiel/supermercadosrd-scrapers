@@ -1,5 +1,6 @@
 import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { db } from "./client.js";
+import { lockPromotionOffers, promotionHistoryQuery, promotionSnapshot, savePromotionChunk, type PromotionSnapshot } from "./promotion-history.js";
 import {
   measurementTypes,
   productMeasurements,
@@ -198,7 +199,35 @@ async function applyProductMeasurementUpdate(
   });
 }
 
+async function capturePromotions(entries: readonly ScrapeWriteEntry[], observedAt: Date) {
+  const snapshots = new Map<string, PromotionSnapshot>();
+  for (const entry of entries) {
+    const snapshot = promotionSnapshot(entry);
+    if (snapshot) snapshots.set(`${snapshot.shopId}:${snapshot.productId}`, snapshot);
+  }
+  const rows = [...snapshots.values()];
+  for (let i = 0; i < rows.length; i += BATCH_TOUCH_CHUNK_SIZE) {
+    const chunk = rows.slice(i, i + BATCH_TOUCH_CHUNK_SIZE);
+    await savePromotionChunk(chunk, () =>
+      db.transaction(async (tx) => {
+        await tx.execute(lockPromotionOffers(chunk));
+        await tx.execute(promotionHistoryQuery(chunk, observedAt));
+      }, { isolationLevel: "read committed" })
+    );
+  }
+}
+
 export async function applyScrapeResult(
+  row: ShopPriceRow,
+  result: ScrapePriceResult,
+  options: ApplyScrapeResultOptions = {}
+) {
+  const observedAt = new Date();
+  await applyPrice(row, result, options);
+  await capturePromotions([[row, result]], observedAt);
+}
+
+async function applyPrice(
   row: ShopPriceRow,
   result: ScrapePriceResult,
   options: ApplyScrapeResultOptions = {}
@@ -503,6 +532,7 @@ export async function applyScrapeResultsBatch(
   entries: readonly ScrapeWriteEntry[],
   options: { concurrency?: number } = {}
 ) {
+  const observedAt = new Date();
   await executeScrapeResultsBatch(
     entries,
     {
@@ -520,9 +550,10 @@ export async function applyScrapeResultsBatch(
             result,
           }))
         ),
-      applyIndividual: applyScrapeResult,
+      applyIndividual: applyPrice,
       revalidateProduct,
     },
     options
   );
+  await capturePromotions(entries, observedAt);
 }

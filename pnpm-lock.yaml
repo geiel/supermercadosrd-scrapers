@@ -16,7 +16,7 @@ dependencies:
     version: 6.2.1
   drizzle-orm:
     specifier: ^0.44.6
-    version: 0.44.7(postgres@3.4.8)
+    version: 0.44.7(@electric-sql/pglite@0.6.4)(postgres@3.4.8)
   postgres:
     specifier: ^3.4.7
     version: 3.4.8
@@ -34,6 +34,9 @@ dependencies:
     version: 3.25.76
 
 devDependencies:
+  '@electric-sql/pglite':
+    specifier: 0.6.4
+    version: 0.6.4
   '@types/node':
     specifier: ^20.19.11
     version: 20.19.33
@@ -59,6 +62,9 @@ packages:
     resolution: {integrity: sha512-qSs4ifwzKJSV39ucNjsvc6WVHs6b7S03sOh2OcHF9UHfVPqWWALUsNUVzhSBiItjRZoLHx7nIarVjqKVusUZ1Q==}
     engines: {node: '>=6.9.0'}
     dev: false
+
+  /@electric-sql/pglite@0.6.4:
+    resolution: {integrity: sha512-iRuBmkwJ0/vjJ9YQDJC1kk5s1eZI+hiNE9bvLXF7FaO0nvLyYc31l4sek+oDmBkBYz8rJp/XK6gg3SnTdNs0vQ==}
 
   /@esbuild/aix-ppc64@0.27.3:
     resolution: {integrity: sha512-9fJMTNFTWZMh5qwrBItuziu834eOCUcEqymSH7pY+zoMVEZg3gcPuBNxH1EvfVYe9h0x/Ptw8KBzv7qxb7l8dg==}
@@ -665,7 +671,7 @@ packages:
       domhandler: 5.0.3
     dev: false
 
-  /drizzle-orm@0.44.7(postgres@3.4.8):
+  /drizzle-orm@0.44.7(@electric-sql/pglite@0.6.4)(postgres@3.4.8):
     resolution: {integrity: sha512-quIpnYznjU9lHshEOAYLoZ9s3jweleHlZIAWR/jX9gAWNg/JhQ1wj0KGRf7/Zm+obRrYd9GjPVJg790QY9N5AQ==}
     peerDependencies:
       '@aws-sdk/client-rds-data': '>=3'
@@ -757,6 +763,7 @@ packages:
       sqlite3:
         optional: true
     dependencies:
+      '@electric-sql/pglite': 0.6.4
       postgres: 3.4.8
     dev: false
 
