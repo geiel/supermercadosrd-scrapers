@@ -42,7 +42,15 @@ export type FetchWithRetryConfig = {
   }) => void | Promise<void>;
 };
 
+export type PromotionEnd =
+  | { source: "special_to_date"; endsOn: string }
+  | {
+      source: "promotion.endDateTime" | "pricing.promotion.ends_at" | "ffinArticuloTiendaOferta";
+      endsAt: string;
+    };
+
 export type ScrapePriceSuccess = {
+  promotion?: PromotionEnd;
   status: "ok";
   shopId: ShopId;
   shopName: ShopName;
@@ -68,6 +76,7 @@ export type ScrapePriceSuccess = {
 };
 
 export type ScrapeLocationAvailability = {
+  promotion?: PromotionEnd;
   /** The store's own branch code: 1000 at Bravo, 6801 at PriceSmart. */
   externalId: string;
   /** As the store says it; Bravo also gives the units in stock. */

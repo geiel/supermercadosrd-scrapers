@@ -1,3 +1,4 @@
+import { magentoEnd, withPromotion } from "../promotion.js";
 import { error, notFound, ok, locationInStock, withStock } from "../result.js";
 import type {
   FetchWithRetryConfig,
@@ -62,14 +63,17 @@ export function toMercaJumboPriceResult(
   );
 
   return withStock(
-    ok(
-      shopId,
-      product.finalPrice,
-      product.regularPrice,
-      null,
-      undefined,
-      undefined,
-      purchaseTerms
+    withPromotion(
+      ok(
+        shopId,
+        product.finalPrice,
+        product.regularPrice,
+        null,
+        undefined,
+        undefined,
+        purchaseTerms
+      ),
+      magentoEnd(product, product.finalPrice)
     ),
     // With branches, out of stock online only when none has it. Without them
     // (they could not be read) nothing changes: the stored flag goes with the

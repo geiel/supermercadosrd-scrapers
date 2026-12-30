@@ -1,3 +1,4 @@
+import { timestampEnd, withPromotion } from "../promotion.js";
 import { z } from "zod";
 import { buildPurchaseTerms, type PurchaseTerms } from "../purchase-terms.js";
 import { error, notFound, ok, withStock } from "../result.js";
@@ -98,6 +99,8 @@ const productSchema = z.object({
   pricing: z.object({
     price: moneySchema.nullable(),
     original_price: moneySchema.nullable(),
+    promotion: z.unknown().optional(),
+    on_sale: z.unknown().optional(),
     price_from: z.boolean(),
   }),
 });
@@ -108,6 +111,8 @@ const variantSchema = z.object({
   pricing: z.object({
     price: moneySchema.nullable(),
     original_price: moneySchema.nullable(),
+    promotion: z.unknown().optional(),
+    on_sale: z.unknown().optional(),
   }),
 });
 const productWithVariantsSchema = z.object({
@@ -162,7 +167,7 @@ export function toSupermixPriceResult(
 function toPrice(
   slug: string,
   inStock: boolean,
-  pricing: { price: { amount: string } | null; original_price: { amount: string } | null }
+  pricing: z.infer<typeof variantSchema>["pricing"]
 ): ScrapePriceResult {
   // Out of stock online keeps its price and stays visible, labeled as such;
   // only a product Supermix no longer lists (404) is hidden.
@@ -177,8 +182,14 @@ function toPrice(
       ? originalPrice
       : null;
 
+  const promotion = z.object({ ends_at: z.string() }).safeParse(pricing.promotion);
   return withStock(
-    ok(shopId, currentPrice, regularPrice, null, buildSupermixProductUrl(slug)),
+    withPromotion(
+      ok(shopId, currentPrice, regularPrice, null, buildSupermixProductUrl(slug)),
+      pricing.on_sale === true && promotion.success
+        ? timestampEnd("pricing.promotion.ends_at", promotion.data.ends_at)
+        : undefined
+    ),
     { outOfStockOnline: !inStock }
   );
 }

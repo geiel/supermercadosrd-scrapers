@@ -1,3 +1,4 @@
+import { magentoEnd, withPromotion } from "../promotion.js";
 import { z } from "zod";
 import {
   fetchWithRetryDetailed,
@@ -36,6 +37,8 @@ const shopId = 3;
 const jumboProductItemFields = `
       sku
       stock_status
+      special_price
+      special_to_date
       name
       url_key
 ${jumboImageGraphqlFields}
@@ -72,6 +75,8 @@ const jumboProductItemSchema = z
     name: z.string().nullable().optional(),
     url_key: z.string().nullable().optional(),
     stock_status: magentoStockStatusSchema,
+    special_price: z.unknown().optional(),
+    special_to_date: z.unknown().optional(),
     image: z
       .object({
         url: z.string().nullable().optional(),
@@ -244,14 +249,17 @@ export function toJumboPriceResult(
   });
 
   return withStock(
-    ok(
-      shopId,
-      finalPrice,
-      regularPrice,
-      null,
-      buildScrapeableJumboProductUrl(product),
-      undefined,
-      purchaseTerms
+    withPromotion(
+      ok(
+        shopId,
+        finalPrice,
+        regularPrice,
+        null,
+        buildScrapeableJumboProductUrl(product),
+        undefined,
+        purchaseTerms
+      ),
+      magentoEnd(product, finalPrice)
     ),
     { outOfStockOnline: magentoOutOfStockOnline(product.stock_status) }
   );

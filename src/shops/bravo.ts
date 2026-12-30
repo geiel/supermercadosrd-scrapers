@@ -1,3 +1,4 @@
+import { bravoEnd, withPromotion } from "../promotion.js";
 import { z } from "zod";
 import { fetchWithRetry, getBravoHeaders } from "../http-client.js";
 import { error, locationInStock, notFound, ok, withStock } from "../result.js";
@@ -35,6 +36,8 @@ const productSchema = z
           associatedOferta: z.array(
             z.object({
               precioReferenciaArticuloTiendaOferta: z.number(),
+              ffinArticuloTiendaOferta: z.unknown().optional(),
+              pvpArticuloTiendaOferta: z.unknown().optional(),
             })
           ),
         })
@@ -104,7 +107,7 @@ export function bravoPriceFromPayload(
   const purchaseTerms = extractBravoPurchaseTerms(data, input);
   const locations = bravoLocations(data.associatedTienda);
 
-  return withStock(
+  const result = withStock(
     ok(
       shopId,
       String(selected.pvpArticuloTienda),
@@ -121,6 +124,7 @@ export function bravoPriceFromPayload(
       ? {}
       : { locations, outOfStockOnline: !locations.some(bravoLocationInStock) }
   );
+  return withPromotion(result, bravoEnd(selected.associatedOferta[0], selected.pvpArticuloTienda));
 }
 
 type BravoTienda = Extract<
@@ -159,7 +163,7 @@ function bravoLocations(tiendas: BravoTienda[]): ScrapeLocationAvailability[] {
     return [];
   }
   return tiendas
-    .map((tienda) => ({
+    .map((tienda) => withPromotion({
       externalId: String(tienda.idTiendaArticuloTienda),
       available: tienda.disponibleArticuloTienda === true,
       stock:
@@ -170,7 +174,7 @@ function bravoLocations(tiendas: BravoTienda[]): ScrapeLocationAvailability[] {
       currentPrice:
         tienda.pvpArticuloTienda > 0 ? String(tienda.pvpArticuloTienda) : null,
       regularPrice: bravoRegularPrice(tienda),
-    }));
+    }, bravoEnd(tienda.associatedOferta[0], tienda.pvpArticuloTienda)));
 }
 
 const BRAVO_API = "https://bravova-api.superbravo.com.do";

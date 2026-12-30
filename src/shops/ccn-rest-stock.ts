@@ -1,3 +1,4 @@
+import { magentoEnd, withPromotion } from "../promotion.js";
 import { z } from "zod";
 import { fetchWithRetryDetailed, getNacionalHeaders } from "../http-client.js";
 import { error, notFound, ok, withStock } from "../result.js";
@@ -201,7 +202,10 @@ export function toCcnLeftOutResult(
 
   return withStock(
     onSale
-      ? ok(shopId, specialPrice.toString(), regularPrice.toString())
+      ? withPromotion(
+          ok(shopId, specialPrice.toString(), regularPrice.toString()),
+          magentoEnd({ special_price: specialPrice, special_to_date: attribute(item, "special_to_date") }, String(specialPrice))
+        )
       : ok(shopId, regularPrice.toString(), null),
     // Merca Jumbo lists its branches: none has it, so the old rows go.
     { outOfStockOnline: true, ...(shopId === 7 ? { locations: [] } : {}) }

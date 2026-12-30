@@ -1,7 +1,8 @@
+import { timestampEnd, withPromotion } from "../promotion.js";
 import { z } from "zod";
-import { PLAZA_LAMA_GRAPHQL_URL } from "../api-endpoints.js";
+import { fetchInstaleapProducts } from "./instaleap-products.js";
 import { GARRIDO_STORE_REFERENCES } from "../garrido-locations.js";
-import { fetchWithRetry, getGarridoHeaders } from "../http-client.js";
+import { getGarridoHeaders } from "../http-client.js";
 import { error, notFound, ok } from "../result.js";
 import {
   buildPurchaseTerms,
@@ -33,6 +34,7 @@ const query = `query GetProductsBySKU($getProductsBySKUInput: GetProductsBySKUIn
     isActive
     isAvailable
     promotion {
+      endDateTime
       isActive
       conditions {
         price
@@ -55,6 +57,7 @@ const productSchema = z.object({
   promotion: z
     .object({
       isActive: z.boolean().nullable().optional(),
+      endDateTime: z.unknown().optional(),
       conditions: z
         .array(
           z.object({
@@ -154,29 +157,21 @@ async function fetchGarridoBranches(
   sku: string,
   requestConfig?: FetchWithRetryConfig
 ): Promise<Array<GarridoProduct | null | undefined>> {
-  const response = await fetchWithRetry(
-    PLAZA_LAMA_GRAPHQL_URL,
-    {
-      method: "POST",
-      body: JSON.stringify(
-        GARRIDO_STORE_REFERENCES.map((storeReference) => ({
-          operationName: "GetProductsBySKU",
-          variables: {
-            getProductsBySKUInput: {
-              clientId: "TIENDAS_GARRIDO",
-              skus: [sku],
-              storeReference,
-            },
-          },
-          query,
-        }))
-      ),
-      headers: getGarridoHeaders(),
-    },
+  const jsonResponse = await fetchInstaleapProducts(
+    GARRIDO_STORE_REFERENCES.map((storeReference) => ({
+      operationName: "GetProductsBySKU",
+      variables: {
+        getProductsBySKUInput: {
+          clientId: "TIENDAS_GARRIDO",
+          skus: [sku],
+          storeReference,
+        },
+      },
+      query,
+    })),
+    getGarridoHeaders(),
     requestConfig
   );
-
-  const jsonResponse: unknown = await response?.json().catch(() => null);
   const answers = Array.isArray(jsonResponse) ? jsonResponse : [];
 
   return GARRIDO_STORE_REFERENCES.map((_, index) => {
@@ -300,13 +295,16 @@ function getGarridoPrices(product: GarridoProduct) {
     return null;
   }
 
-  return {
+  const prices = {
     currentPrice: toGarridoPriceString(currentPrice, product),
     regularPrice:
       typeof product.price === "number" && product.price !== currentPrice
         ? toGarridoPriceString(product.price, product)
         : null,
   };
+  return withPromotion(prices, product.promotion?.isActive === true
+    ? timestampEnd("promotion.endDateTime", product.promotion.endDateTime)
+    : undefined);
 }
 
 /**
@@ -332,6 +330,7 @@ function garridoLocations(
       stock: null,
       currentPrice: prices?.currentPrice ?? null,
       regularPrice: prices?.regularPrice ?? null,
+      ...(prices?.promotion && { promotion: prices.promotion }),
     };
   });
 }
@@ -376,7 +375,7 @@ export async function scrapeGarridoPrice(
         extractGarridoPurchaseTerms(product, input)
       );
 
-      return locations ? { ...result, locations } : result;
+      return withPromotion(locations ? { ...result, locations } : result, prices.promotion);
     }
   }
 

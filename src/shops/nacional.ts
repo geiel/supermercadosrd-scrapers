@@ -1,3 +1,4 @@
+import { magentoEnd, withPromotion } from "../promotion.js";
 import * as cheerio from "cheerio";
 import { z } from "zod";
 import { NACIONAL_REST_API_URL } from "../api-endpoints.js";
@@ -246,7 +247,10 @@ export function toNacionalPriceResult(
     specialPrice < regularPrice &&
     isSpecialPriceActive(fields.specialFromDate, fields.specialToDate, now)
   ) {
-    return ok(shopId, specialPrice.toString(), regularPrice.toString());
+    return withPromotion(
+      ok(shopId, specialPrice.toString(), regularPrice.toString()),
+      magentoEnd({ special_price: specialPrice, special_to_date: fields.specialToDate }, String(specialPrice))
+    );
   }
 
   return ok(shopId, regularPrice.toString(), null);
@@ -335,6 +339,8 @@ const nacionalPricesBySkuQuery = `query NacionalPricesBySku($skus: [String!]!, $
     items {
       sku
       stock_status
+      special_price
+      special_to_date
       price_range {
         minimum_price {
           final_price {
@@ -352,6 +358,8 @@ const nacionalPricesBySkuQuery = `query NacionalPricesBySku($skus: [String!]!, $
 const nacionalGraphqlPriceItemSchema = z.object({
   sku: z.string(),
   stock_status: magentoStockStatusSchema,
+  special_price: z.unknown().optional(),
+  special_to_date: z.unknown().optional(),
   price_range: z
     .object({
       minimum_price: z.object({
@@ -381,7 +389,10 @@ export function toNacionalGraphqlPriceResult(
 
   const stock = { outOfStockOnline: magentoOutOfStockOnline(item.stock_status) };
   if (finalPrice > 0 && finalPrice < regularPrice) {
-    return withStock(ok(shopId, finalPrice.toString(), regularPrice.toString()), stock);
+    return withPromotion(
+      withStock(ok(shopId, finalPrice.toString(), regularPrice.toString()), stock),
+      magentoEnd(item, String(finalPrice))
+    );
   }
 
   return withStock(ok(shopId, regularPrice.toString(), null), stock);

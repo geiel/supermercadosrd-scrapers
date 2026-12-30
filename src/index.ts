@@ -28,6 +28,7 @@ export type {
   ScrapeProductImagesNotFound,
   ScrapeProductImagesResult,
   ScrapeProductImagesSuccess,
+  PromotionEnd,
   ScrapePriceError,
   ScrapePriceInput,
   ScrapePriceNotFound,

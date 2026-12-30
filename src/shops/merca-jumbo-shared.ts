@@ -21,6 +21,8 @@ const MERCA_JUMBO_STORE_CODE_ENV = "MERCA_JUMBO_STORE_CODE";
 const mercaJumboProductItemFields = `
       sku
       stock_status
+      special_price
+      special_to_date
       name
       url_key
 ${magentoPurchaseTermsGraphqlFields}
@@ -201,6 +203,8 @@ const mercaJumboProductItemSchema = z
       .nullable()
       .optional(),
     stock_status: magentoStockStatusSchema,
+    special_price: z.unknown().optional(),
+    special_to_date: z.unknown().optional(),
     price_range: z
       .object({
         minimum_price: z.object({
@@ -237,6 +241,8 @@ export type MercaJumboProduct = {
   imageUrls: string[];
   finalPrice: string | null;
   regularPrice: string | null;
+  special_price?: unknown;
+  special_to_date?: unknown;
   purchaseTermsFields: MagentoGraphqlPurchaseFields;
 };
 
@@ -419,6 +425,8 @@ function toMercaJumboProduct(product: MercaJumboProductItem): MercaJumboProduct 
     regularPrice: toPriceString(
       product.price_range?.minimum_price.regular_price.value ?? null
     ),
+    special_price: product.special_price,
+    special_to_date: product.special_to_date,
     purchaseTermsFields: product,
     outOfStockOnline: magentoOutOfStockOnline(product.stock_status),
   };

@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { PGlite } from "@electric-sql/pglite";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { error, notFound, ok } from "../result.js";
+import type { ScrapePriceResult } from "../types.js";
+import { promotionHistoryQuery, promotionSnapshot, type PromotionSnapshot } from "./promotion-history.js";
+import type { ShopPriceRow } from "./scrape-write-plan.js";
+
+function snapshot(result: ScrapePriceResult) {
+  const row = { productId: 1, shopId: result.shopId, url: "url", api: null } as ShopPriceRow;
+  return promotionSnapshot([row, result]);
+}
+
+test("a failed request without a hide and unsupported shops leave history alone", () => {
+  assert.equal(snapshot(error(3, "timeout")), undefined);
+  assert.equal(snapshot(ok(1, "5", "10")), undefined);
+});
+
+test("promotion history tracks extensions independently of price and branch stock", async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  const migration = await readFile(new URL("../../migrations/20261230_capture_promotion_ends.sql", import.meta.url), "utf8");
+  await db.exec(migration);
+  await db.exec(migration);
+  await db.exec(`
+    CREATE TABLE products_shops_prices (
+      "productId" int, "shopId" int, url text, api text, hidden boolean,
+      "currentPrice" numeric, "regularPrice" numeric, "locationId" text
+    );
+    INSERT INTO products_shops_prices VALUES
+      (1, 3, 'url', null, false, 75, 100, null),
+      (1, 8, 'url', null, false, 75, 100, 'GAD')
+  `);
+  const write = (day: number, ...items: PromotionSnapshot[]) => {
+    const query = promotionHistoryQuery(items, new Date(Date.UTC(2026, 11, day)));
+    const { sql, params } = new PgDialect().sqlToQuery(query);
+    return db.query(sql, params);
+  };
+  const history = async () => (await db.query<{ closed: number | null }>(`
+    SELECT branch, coalesce("endsOn", ("endsAt" AT TIME ZONE 'UTC')::date)::text AS deadline,
+      extract(day FROM "firstSeenAt")::int AS first, extract(day FROM "lastSeenAt")::int AS last,
+      extract(day FROM "supersededAt")::int AS closed
+    FROM product_promotion_history ORDER BY branch, id
+  `)).rows;
+  const jumbo = (endsOn: string) => snapshot({
+    ...ok(3, "75", "100"),
+    promotion: { source: "special_to_date", endsOn },
+    locations: [{ externalId: "stock", available: true, stock: 5, currentPrice: null, regularPrice: null }],
+  })!;
+  const garrido = ok(8, "75", "100", "GAD");
+  const both = snapshot({
+    ...garrido,
+    locations: ["GAD", "GLA"].map((externalId, i) => ({
+      externalId, currentPrice: String(75 + i), regularPrice: "100", available: true, stock: null,
+      promotion: { source: "promotion.endDateTime", endsAt: `2026-12-2${i}T23:00:00Z` },
+    })),
+  })!;
+  const original = jumbo("2026-12-24");
+  const extended = jumbo("2026-12-31");
+  await write(1, original, both);
+  await write(2, original, both);
+  await write(3, extended, snapshot(garrido)!); // partial, only GAD answered
+  await write(4, { ...original, api: "relinked" });
+  await write(5, snapshot(ok(3, "90", "100"))!); // stale price
+  await write(2, original); // delayed batch
+  assert.deepEqual(await history(), [
+    { branch: "", deadline: "2026-12-24", first: 1, last: 2, closed: 3 },
+    { branch: "", deadline: "2026-12-31", first: 3, last: 3, closed: null },
+    { branch: "GAD", deadline: "2026-12-20", first: 1, last: 2, closed: 3 },
+    { branch: "GLA", deadline: "2026-12-21", first: 1, last: 2, closed: null },
+  ]);
+  await db.exec('UPDATE products_shops_prices SET hidden = true WHERE "shopId" = 8');
+  await write(6, snapshot(ok(3, "75", "100"))!, snapshot(notFound(8, "missing"))!);
+  await write(5, original); // a late response cannot reopen a closed version
+  assert.deepEqual((await history()).map((r) => r.closed), [3, 6, 3, 6]);
+});

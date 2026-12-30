@@ -1,5 +1,11 @@
 # Some scrappers
 
+## Promotion deadlines
+
+Before deploying the price jobs, apply `migrations/20261230_capture_promotion_ends.sql`.
+The [capture notes](docs/vigencia-ofertas.md) describe the seven retailers, the
+difference between a calendar date and an exact instant, and the Sirena findings.
+
 ## Normalized product measurements
 
 The production jobs require the app migration `0139_remove_product_unit_columns`.
