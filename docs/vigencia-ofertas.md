@@ -3,9 +3,9 @@
 ## Activación
 
 Aplicar `migrations/20261230_capture_promotion_ends.sql` antes de desplegar los
-scrapers. El archivo crea una tabla y dos índices propios. Los procesos que
+scrapers. El archivo crea el historial y una tabla con la hora de la última lectura por oferta. Los procesos que
 guardan precios necesitan permisos de lectura, inserción y actualización sobre
-la tabla. El historial empieza con las siguientes lecturas. Los precios antiguos
+ambas tablas. El historial empieza con las siguientes lecturas. Los precios antiguos
 por sí solos no permiten reconstruir qué fecha anunció la tienda.
 
 El flujo individual y los lotes escriben en `product_promotion_history`, incluso
@@ -20,7 +20,9 @@ la sucursal cotizada.
 - Un cambio del precio, precio anterior, origen o fecha cierra la versión en
   `supersededAt` y abre otra. Si se retira la fecha, desaparece la rebaja o se
   oculta la oferta, se cierra la versión. Una consulta fallida que deja la
-  oferta visible mantiene la última observación.
+  oferta visible mantiene la última observación. Si la consulta de respaldo
+  no pidió el vencimiento y el precio no cambió, conserva la vigencia anterior
+  sin renovar su fecha de lectura. Una fecha explícitamente nula la retira.
 - `endsOn` conserva el día comunicado por CCN sin atribuirle una hora.
   `endsAt` contiene un instante con zona. Se puede presentar en
   `America/Santo_Domingo`. Se descartan fechas mal formadas.

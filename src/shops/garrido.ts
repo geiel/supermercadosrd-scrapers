@@ -302,7 +302,9 @@ function getGarridoPrices(product: GarridoProduct) {
         ? toGarridoPriceString(product.price, product)
         : null,
   };
-  return withPromotion(prices, product.promotion?.isActive === true
+  const promotionEndUnknown = product.promotion?.isActive && product.promotion.endDateTime === undefined &&
+    Number(prices.currentPrice) < Number(prices.regularPrice);
+  return withPromotion({ ...prices, ...(promotionEndUnknown && { promotionEndUnknown: true as const }) }, product.promotion?.isActive === true
     ? timestampEnd("promotion.endDateTime", product.promotion.endDateTime)
     : undefined);
 }
@@ -331,6 +333,7 @@ function garridoLocations(
       currentPrice: prices?.currentPrice ?? null,
       regularPrice: prices?.regularPrice ?? null,
       ...(prices?.promotion && { promotion: prices.promotion }),
+      ...(prices?.promotionEndUnknown && { promotionEndUnknown: true as const }),
     };
   });
 }
@@ -375,7 +378,11 @@ export async function scrapeGarridoPrice(
         extractGarridoPurchaseTerms(product, input)
       );
 
-      return withPromotion(locations ? { ...result, locations } : result, prices.promotion);
+      return withPromotion({
+        ...result,
+        ...(locations && { locations }),
+        ...(prices.promotionEndUnknown && { promotionEndUnknown: true as const }),
+      }, prices.promotion);
     }
   }
 

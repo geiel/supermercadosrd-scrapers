@@ -63,8 +63,14 @@ test("promotion history tracks extensions independently of price and branch stoc
   })!;
   const original = jumbo("2026-12-24");
   const extended = jumbo("2026-12-31");
+  await write(2, snapshot(ok(3, "75", "100"))!);
+  await write(1, original);
+  assert.deepEqual(await history(), []); // newer undated read arrived first
+  await db.exec("TRUNCATE product_promotion_observations");
   await write(1, original, both);
   await write(2, original, both);
+  await write(3, snapshot({ ...garrido, promotionEndUnknown: true })!);
+  assert.deepEqual((await history()).map((r) => r.closed), [null, null, null]);
   await write(3, extended, snapshot(garrido)!); // partial, only GAD answered
   await write(4, { ...original, api: "relinked" });
   await write(5, snapshot(ok(3, "90", "100"))!); // stale price

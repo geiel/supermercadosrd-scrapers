@@ -24,3 +24,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS product_promotion_latest
 
 CREATE INDEX IF NOT EXISTS product_promotion_lookup
   ON product_promotion_history ("productId", "shopId", "firstSeenAt");
+
+-- Even a response without a deadline must supersede older in-flight reads.
+-- Keep a single watermark per product and supermarket, not one per scrape.
+CREATE TABLE IF NOT EXISTS product_promotion_observations (
+  "shopId" integer NOT NULL,
+  "productId" integer NOT NULL,
+  "observedAt" timestamptz NOT NULL,
+  PRIMARY KEY ("shopId", "productId")
+);

@@ -203,6 +203,9 @@ export async function scrapePlazaLamaPrice(
     undefined,
     purchaseTerms
   );
+  if (first.promotion?.isActive && first.promotion.endDateTime === undefined && currentPrice < first.price) {
+    return { ...result, promotionEndUnknown: true };
+  }
   return withPromotion(result, first.promotion?.isActive === true
     ? timestampEnd("promotion.endDateTime", first.promotion.endDateTime)
     : undefined);

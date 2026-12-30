@@ -75,7 +75,7 @@ test("Garrido: only the second branch has it, so its price is used", async () =>
   assert.equal(result.status === "ok" && result.locationId, "GLA");
   assert.deepEqual(result.status === "ok" && result.locations, [
     { externalId: "GAD", available: false, stock: null, currentPrice: null, regularPrice: null },
-    { externalId: "GLA", available: true, stock: null, currentPrice: "299", regularPrice: "315" },
+    { externalId: "GLA", available: true, stock: null, currentPrice: "299", regularPrice: "315", promotionEndUnknown: true },
   ]);
 });
 

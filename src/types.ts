@@ -51,6 +51,8 @@ export type PromotionEnd =
 
 export type ScrapePriceSuccess = {
   promotion?: PromotionEnd;
+  /** An active discount was priced without access to its deadline field. */
+  promotionEndUnknown?: true;
   status: "ok";
   shopId: ShopId;
   shopName: ShopName;
@@ -77,6 +79,8 @@ export type ScrapePriceSuccess = {
 
 export type ScrapeLocationAvailability = {
   promotion?: PromotionEnd;
+  /** An active discount was priced without access to its deadline field. */
+  promotionEndUnknown?: true;
   /** The store's own branch code: 1000 at Bravo, 6801 at PriceSmart. */
   externalId: string;
   /** As the store says it; Bravo also gives the units in stock. */

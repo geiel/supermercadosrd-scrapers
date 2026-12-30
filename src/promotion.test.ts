@@ -140,6 +140,7 @@ test("an explicit GraphQL rejection of endDateTime falls back once to the price 
   ]) {
     assert.equal(success(result).currentPrice, "334");
     assert.equal(success(result).promotion, undefined);
+    assert.equal(success(result).promotionEndUnknown, true);
   }
   assert.deepEqual(requests, [true, false, true, false]);
 });

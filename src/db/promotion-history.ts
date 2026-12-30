@@ -4,13 +4,13 @@ import { normalizeUrlForComparison, type ScrapeWriteEntry } from "./scrape-write
 
 const shops = new Set([2, 3, 4, 6, 7, 8, 14]);
 
-type Price = Pick<ScrapeLocationAvailability, "promotion" | "currentPrice" | "regularPrice">;
+type Price = Pick<ScrapeLocationAvailability, "promotion" | "promotionEndUnknown" | "currentPrice" | "regularPrice">;
 
-function datedPrice(branch: string, { currentPrice, regularPrice, promotion }: Price) {
-  if (!promotion || !(Number(currentPrice) > 0 && Number(regularPrice) > Number(currentPrice))) {
+function observedPrice(branch: string, { currentPrice, regularPrice, promotion, promotionEndUnknown }: Price) {
+  if ((!promotion && !promotionEndUnknown) || !(Number(currentPrice) > 0 && Number(regularPrice) > Number(currentPrice))) {
     return [];
   }
-  return [{ branch, currentPrice, regularPrice, ...promotion }];
+  return [{ branch, currentPrice, regularPrice, ...promotion, promotionEndUnknown }];
 }
 
 export function promotionSnapshot([row, result]: ScrapeWriteEntry) {
@@ -29,8 +29,8 @@ export function promotionSnapshot([row, result]: ScrapeWriteEntry) {
   const locations = byBranch ? result.locations : undefined;
   const prices = locations
     ? [...new Map(locations.map((l) => [l.externalId, l])).values()]
-        .flatMap((l) => datedPrice(l.externalId, l))
-    : datedPrice(branch, result);
+        .flatMap((l) => observedPrice(l.externalId, l))
+    : observedPrice(branch, result);
 
   return {
     ...key,
@@ -101,22 +101,32 @@ export function promotionHistoryQuery(snapshots: PromotionSnapshot[], observedAt
         AND (i.hidden OR (p."currentPrice" = i."currentPrice"
           AND p."regularPrice" IS NOT DISTINCT FROM i."regularPrice"
           AND p."locationId" IS NOT DISTINCT FROM i."locationId"))
-    ), dated AS (
+    ), accepted AS (
+      INSERT INTO product_promotion_observations ("shopId", "productId", "observedAt")
+      SELECT "shopId", "productId", seen FROM matched
+      ON CONFLICT ("shopId", "productId") DO UPDATE SET "observedAt" = excluded."observedAt"
+      WHERE product_promotion_observations."observedAt" <= excluded."observedAt"
+      RETURNING "shopId", "productId"
+    ), latest AS (
+      SELECT m.* FROM matched m JOIN accepted USING ("shopId", "productId")
+    ), observed AS (
       SELECT m."productId", m."shopId", m.seen, d.*
-      FROM matched m CROSS JOIN LATERAL jsonb_to_recordset(m.prices) AS d(
+      FROM latest m CROSS JOIN LATERAL jsonb_to_recordset(m.prices) AS d(
         branch text, "currentPrice" numeric, "regularPrice" numeric,
-        source text, "endsOn" date, "endsAt" timestamptz
+        source text, "endsOn" date, "endsAt" timestamptz, "promotionEndUnknown" boolean
       )
     ), previous AS (
       SELECT h.id, m.seen,
         (h."currentPrice", h."regularPrice", h.source, h."endsOn", h."endsAt")
           IS NOT DISTINCT FROM
         (d."currentPrice", d."regularPrice", d.source, d."endsOn", d."endsAt") AS unchanged
-      FROM matched m JOIN product_promotion_history h USING ("productId", "shopId")
-      LEFT JOIN dated d ON d."productId" = h."productId" AND d."shopId" = h."shopId"
+      FROM latest m JOIN product_promotion_history h USING ("productId", "shopId")
+      LEFT JOIN observed d ON d."productId" = h."productId" AND d."shopId" = h."shopId"
         AND d.branch = h.branch
       WHERE h."supersededAt" IS NULL AND (m.complete OR h.branch = m."locationId")
         AND h."lastSeenAt" <= m.seen
+        AND NOT (d."promotionEndUnknown" IS TRUE AND h."currentPrice" = d."currentPrice"
+          AND h."regularPrice" = d."regularPrice")
     ), refreshed AS (
       UPDATE product_promotion_history h
       SET "lastSeenAt" = CASE WHEN p.unchanged THEN p.seen ELSE h."lastSeenAt" END,
@@ -129,13 +139,8 @@ export function promotionHistoryQuery(snapshots: PromotionSnapshot[], observedAt
        "endsOn", "endsAt", "firstSeenAt", "lastSeenAt")
     SELECT d."productId", d."shopId", d.branch, d."currentPrice", d."regularPrice",
            d.source, d."endsOn", d."endsAt", d.seen, d.seen
-    FROM dated d LEFT JOIN refreshed r USING ("productId", "shopId", branch)
-    WHERE (r."productId" IS NULL OR r."supersededAt" IS NOT NULL)
-      AND NOT EXISTS (
-        SELECT 1 FROM product_promotion_history h
-        WHERE h."productId" = d."productId" AND h."shopId" = d."shopId"
-          AND h.branch = d.branch AND h."supersededAt" > d.seen
-      )
+    FROM observed d LEFT JOIN refreshed r USING ("productId", "shopId", branch)
+    WHERE d.source IS NOT NULL AND (r."productId" IS NULL OR r."supersededAt" IS NOT NULL)
     ON CONFLICT ("shopId", "productId", branch) WHERE "supersededAt" IS NULL DO NOTHING
   `;
 }
