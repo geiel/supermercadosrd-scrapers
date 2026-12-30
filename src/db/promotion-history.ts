@@ -93,20 +93,29 @@ export function promotionHistoryQuery(snapshots: PromotionSnapshot[], observedAt
         "currentPrice" numeric, "regularPrice" numeric, "locationId" text,
         complete boolean, prices jsonb
       )
-    ), matched AS MATERIALIZED (
-      SELECT i.*, ${observedAt.toISOString()}::timestamptz AS seen
+    ), linked AS MATERIALIZED (
+      SELECT i.*, ${observedAt.toISOString()}::timestamptz AS seen,
+        p."locationId" AS primary_branch,
+        (p."currentPrice" = i."currentPrice"
+          AND p."regularPrice" IS NOT DISTINCT FROM i."regularPrice"
+          AND p."locationId" IS NOT DISTINCT FROM i."locationId") AS same_price
       FROM incoming i JOIN products_shops_prices p USING ("productId", "shopId")
       WHERE p.url = i.url AND p.api IS NOT DISTINCT FROM i.api
         AND coalesce(p.hidden, false) = i.hidden
-        AND (i.hidden OR (p."currentPrice" = i."currentPrice"
-          AND p."regularPrice" IS NOT DISTINCT FROM i."regularPrice"
-          AND p."locationId" IS NOT DISTINCT FROM i."locationId"))
     ), newer AS MATERIALIZED (
       -- A complete observation supersedes all earlier reads. A partial one
       -- protects only its own branch from inserts, extensions and removals.
       SELECT o."shopId", o."productId", o.scope
-      FROM product_promotion_observations o JOIN matched m USING ("shopId", "productId")
+      FROM product_promotion_observations o JOIN linked m USING ("shopId", "productId")
       WHERE o."observedAt" > m.seen
+    ), matched AS (
+      -- A newer partial read may have changed the primary price. That
+      -- branch is excluded below; the other branches still have evidence.
+      SELECT l.* FROM linked l
+      WHERE l.hidden OR l.same_price OR EXISTS (
+        SELECT 1 FROM newer n WHERE n."shopId" = l."shopId" AND n."productId" = l."productId"
+          AND n.scope <> '' AND n.scope = l.primary_branch
+      )
     ), accepted AS (
       INSERT INTO product_promotion_observations ("shopId", "productId", scope, "observedAt")
       SELECT m."shopId", m."productId", CASE WHEN m.complete THEN '' ELSE m."locationId" END, m.seen

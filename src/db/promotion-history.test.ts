@@ -42,7 +42,7 @@ test("promotion history tracks extensions independently of price and branch stoc
       }
     });
   };
-  const history = async () => (await db.query<{ closed: number | null }>(`
+  const history = async () => (await db.query<{ branch: string; first: number; closed: number | null }>(`
     SELECT branch, coalesce("endsOn", ("endsAt" AT TIME ZONE 'UTC')::date)::text AS deadline,
       extract(day FROM "firstSeenAt")::int AS first, extract(day FROM "lastSeenAt")::int AS last,
       extract(day FROM "supersededAt")::int AS closed
@@ -91,6 +91,7 @@ test("promotion history tracks extensions independently of price and branch stoc
   await db.exec('UPDATE products_shops_prices SET hidden = false WHERE "shopId" = 8');
   await write(7, both);
   await write(9, snapshot(garrido)!);
+  assert.ok("currentPrice" in both);
   const changed = { ...both, prices: both.prices.map((p) => ({
     ...p, endsAt: "2026-12-29T23:00:00Z",
   })) };
@@ -111,6 +112,18 @@ test("promotion history tracks extensions independently of price and branch stoc
   await write(12, both);
   await write(11, snapshot(garrido)!);
   assert.deepEqual((await active()).map((r) => r.branch), ["GAD", "GLA"]);
+
+  await db.exec('UPDATE products_shops_prices SET "currentPrice" = 80 WHERE "shopId" = 8');
+  await write(15, snapshot({ ...garrido, currentPrice: "80", promotion: {
+    source: "promotion.endDateTime", endsAt: "2026-12-30T23:00:00Z",
+  } })!);
+  await write(14, { ...changed, api: "other" }); // a relink still blocks the whole response
+  assert.equal((await active())[1]?.first, 12);
+  await write(13, changed); // quotes 75 for GAD, extends GLA
+  assert.deepEqual(await active(), [
+    { branch: "GAD", deadline: "2026-12-30", first: 15, last: 15, closed: null },
+    { branch: "GLA", deadline: "2026-12-29", first: 13, last: 13, closed: null },
+  ]);
 });
 
 test("optional history retries transient errors and reports missing schema without failing the job", async () => {
