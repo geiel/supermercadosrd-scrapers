@@ -50,14 +50,6 @@ export const productImages = pgTable(
   ]
 );
 
-export const productBrokenImages = pgTable("product_broken_images", {
-  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-  productId: integer("productId").notNull(),
-  imageUrl: text("imageUrl").notNull(),
-  reportedAt: timestamp("reportedAt", { withTimezone: true }).notNull(),
-  isFixed: boolean("isFixed").default(false),
-});
-
 export const productImageUpdateReports = pgTable("product_image_update_reports", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
   productId: integer("productId").notNull(),
@@ -297,7 +289,6 @@ export const sirenaCatalogSyncState = pgTable("sirena_catalog_sync_state", {
 });
 
 export type ProductShopPriceRow = typeof productsShopsPrices.$inferSelect;
-export type ProductBrokenImageRow = typeof productBrokenImages.$inferSelect;
 export type ProductImageRow = typeof productImages.$inferSelect;
 export type ProductImageUpdateReportRow = typeof productImageUpdateReports.$inferSelect;
 export type ProductShopRecoveryKeyRow = typeof productShopRecoveryKeys.$inferSelect;

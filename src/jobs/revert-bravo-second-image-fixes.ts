@@ -272,12 +272,6 @@ async function revertCandidate(
         and "imageUrl" = ${candidate.currentImageUrl}
         and coalesce("primary", false) = false
     `;
-
-    await transaction`
-      delete from product_broken_images
-      where "productId" = ${candidate.productId}
-        and "imageUrl" = ${candidate.beforeImageUrl}
-    `;
   });
 
   if (!options.skipRevalidate) {
