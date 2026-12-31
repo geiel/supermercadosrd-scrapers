@@ -35,7 +35,6 @@
     "scrape:sync-ole-prices": "tsx src/jobs/sync-ole-prices.ts",
     "scrape:sync-batch-prices": "tsx src/jobs/sync-batch-prices.ts",
     "scrape:recover-hidden-products": "tsx src/jobs/recover-hidden-products.ts",
-    "scrape:broken-images-batch": "tsx src/jobs/fix-broken-images-batch.ts",
     "scrape:revert-bravo-second-images": "tsx src/jobs/revert-bravo-second-image-fixes.ts",
     "scrape:deals": "tsx src/jobs/scrape-deals.ts",
     "scrape:pedidosya-catalog": "tsx src/jobs/scrape-pedidosya-catalog.ts",
